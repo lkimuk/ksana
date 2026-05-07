@@ -1,0 +1,29 @@
+BasedOnStyle: LLVM
+Standard: Latest
+
+SortIncludes: true
+IncludeBlocks: Preserve
+
+ColumnLimit: 100
+BinPackArguments: false
+BinPackParameters: false
+AlignAfterOpenBracket: DontAlign
+ContinuationIndentWidth: 2
+SpaceAfterTemplateKeyword: false
+BreakTemplateDeclarations: Yes
+PointerAlignment: Left
+ReferenceAlignment: Left
+
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterClass: false
+  AfterControlStatement: false
+  AfterEnum: false
+  AfterFunction: false
+  AfterNamespace: false
+  AfterStruct: false
+  AfterUnion: false
+  BeforeCatch: true
+  BeforeElse: true
+
+SkipMacroDefinitionBody: true
