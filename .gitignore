@@ -45,6 +45,9 @@ Build/
 build-*/
 build_current/
 
+# Temporary directory
+*tmp/
+
 # CMake generated files
 CMakeFiles/
 CMakeCache.txt

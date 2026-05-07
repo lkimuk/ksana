@@ -24,6 +24,10 @@ std::vector<std::filesystem::path> discover_message_databases();
 std::vector<std::filesystem::path> discover_message_databases(
   const std::filesystem::path& xwechat_files_root);
 
+std::vector<std::filesystem::path> discover_sns_databases();
+std::vector<std::filesystem::path> discover_sns_databases(
+  const std::filesystem::path& xwechat_files_root);
+
 std::vector<std::filesystem::path> flatten_databases(const std::vector<database_group>& groups);
 
 } // namespace ksana::core

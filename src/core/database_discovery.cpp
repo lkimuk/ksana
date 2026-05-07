@@ -9,12 +9,13 @@ namespace ksana::core {
 
 namespace {
 
-constexpr std::array<const char*, 8> known_storage_names {
+constexpr std::array<const char*, 9> known_storage_names {
   "message",
   "contact",
   "favorite",
   "hardlink",
   "session",
+  "sns",
   "label",
   "package",
   "search",
@@ -72,7 +73,16 @@ std::filesystem::path default_xwechat_files_root() {
 #ifdef _WIN32
   const auto user_profile = get_environment_variable("USERPROFILE");
   if (!user_profile.empty()) {
-    return std::filesystem::path(user_profile) / "Documents" / "xwechat_files";
+    const std::array candidates {
+      std::filesystem::path(user_profile) / "xwechat_files",
+      std::filesystem::path(user_profile) / "Documents" / "xwechat_files",
+    };
+    for (const auto& candidate : candidates) {
+      if (std::filesystem::is_directory(candidate)) {
+        return candidate;
+      }
+    }
+    return candidates.front();
   }
 #endif
 
@@ -160,6 +170,26 @@ std::vector<std::filesystem::path> discover_message_databases(
     }
 
     db_paths.insert(db_paths.end(), message_iter->second.begin(), message_iter->second.end());
+  }
+
+  std::sort(db_paths.begin(), db_paths.end());
+  return db_paths;
+}
+
+std::vector<std::filesystem::path> discover_sns_databases() {
+  return discover_sns_databases(default_xwechat_files_root());
+}
+
+std::vector<std::filesystem::path> discover_sns_databases(
+  const std::filesystem::path& xwechat_files_root) {
+  std::vector<std::filesystem::path> db_paths;
+  for (const auto& group : discover_databases(xwechat_files_root)) {
+    const auto sns_iter = group.databases_by_storage.find("sns");
+    if (sns_iter == group.databases_by_storage.end()) {
+      continue;
+    }
+
+    db_paths.insert(db_paths.end(), sns_iter->second.begin(), sns_iter->second.end());
   }
 
   std::sort(db_paths.begin(), db_paths.end());

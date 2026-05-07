@@ -237,6 +237,7 @@ auto message_dbs = ksana::core::discover_message_databases();
 默认扫描：
 
 ```text
+%USERPROFILE%\xwechat_files
 %USERPROFILE%\Documents\xwechat_files
 ```
 
@@ -834,6 +835,69 @@ Get-Process WeChatAppEx -ErrorAction SilentlyContinue | Select-Object ProcessNam
 .\build_current\examples\Debug\verify_dbs.exe "C:\Users\ligx\Documents\xwechat_files\wxid_ebuffjjcrcmv21_41d8\db_storage\message\message_resource.db"
 Copy-Item -LiteralPath "build\verify_output\message_resource.db.sqlite" -Destination "build_current\mr.sqlite" -Force
 .\build_current\examples\Debug\recover_images.exe build_current\mr.sqlite "C:\Users\ligx\Documents\xwechat_files\wxid_ebuffjjcrcmv21_41d8\msg\attach" build_current\recovered_images
+```
+
+## 朋友圈内容获取
+
+当前 `moment` 分支新增了朋友圈内容的最小读取链路。
+
+新增文件：
+
+```text
+include/ksana/core/moment.h
+src/core/moment.cpp
+examples/src/export_moments.cpp
+```
+
+已接入：
+
+```text
+discover_sns_databases()
+moment_row -> moment_post 解析
+rawXml/content 中的正文、媒体、点赞、评论、位置解析
+朋友圈媒体 URL 规范化
+```
+
+`export_moments` 示例读取的是已解密后的 `sns.db.sqlite`，输出 JSON：
+
+```powershell
+.\build_verify\examples\Debug\verify_dbs.exe "C:\Users\ligx\Documents\xwechat_files\<account>\db_storage\sns\sns.db"
+.\build_verify\examples\Debug\export_moments.exe "build\verify_output\sns.db.sqlite" 50
+```
+
+也可以用一键示例自动发现默认路径、解密首个可用 `sns.db`，并直接输出前 20 条。
+输出只包含昵称、发布时间和发布内容：
+
+```powershell
+.\build_verify\examples\Debug\print_moments.exe
+```
+
+如果只看当前账号自己的朋友圈：
+
+```powershell
+.\build_verify\examples\Debug\print_my_moments.exe
+```
+
+输出顺序按解析出的 `createTime` 倒序排列。参考 WeFlow 的处理方式，朋友圈分页应以
+`createTime` 作为时间游标；当前示例会先读取一批记录，解析 XML 得到发布时间，再排序后截取前
+20 条。
+
+Windows 下该示例会把控制台输出切到 UTF-8；如果仍遇到乱码，可以先执行
+`chcp 65001` 后再运行。
+
+该示例会把解密库写到：
+
+```text
+build\moment_output\<account>_sns.db.sqlite
+```
+
+实现边界：
+
+```text
+1. 当前不直接链接 SQLite，示例沿用项目现有方式调用 sqlite3.exe。
+2. SnsTimeLine 字段名按常见候选自动探测，适配不同版本时可能还要继续补列名。
+3. rawXml 解析使用宽容规则，先提取可稳定识别的正文、媒体、点赞、评论和位置。
+4. 朋友圈媒体下载、ISAAC64 解密、LivePhoto 视频恢复尚未接入。
 ```
 
 清理命令：
