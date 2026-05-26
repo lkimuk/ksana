@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdint>
 #include <regex>
+#include <utility>
 
 namespace ksana::core {
 
@@ -55,13 +56,14 @@ std::string first_present(std::initializer_list<std::string> values) {
   return {};
 }
 
-std::optional<double> parse_double(std::string_view text) {
+template <typename Number>
+std::optional<Number> parse_number(std::string_view text) {
   const auto value = trim(text);
   if (value.empty()) {
     return std::nullopt;
   }
 
-  double number = 0;
+  Number number {};
   const auto* begin = value.data();
   const auto* end = value.data() + value.size();
   const auto result = std::from_chars(begin, end, number);
@@ -71,31 +73,53 @@ std::optional<double> parse_double(std::string_view text) {
   return number;
 }
 
-int parse_int(std::string_view text) {
-  const auto value = trim(text);
-  if (value.empty()) {
-    return 0;
-  }
+template <typename Number>
+Number parse_number_or(std::string_view text, Number fallback) {
+  return parse_number<Number>(text).value_or(fallback);
+}
 
-  int number = 0;
-  const auto* begin = value.data();
-  const auto* end = value.data() + value.size();
-  const auto result = std::from_chars(begin, end, number);
-  return result.ec == std::errc{} ? number : 0;
+std::optional<double> parse_double(std::string_view text) {
+  return parse_number<double>(text);
+}
+
+int parse_int(std::string_view text) {
+  return parse_number_or<int>(text, 0);
 }
 
 std::int64_t parse_i64(std::string_view text) {
-  const auto value = trim(text);
-  if (value.empty()) {
-    return 0;
+  return parse_number_or<std::int64_t>(text, 0);
+}
+
+class xml_reader {
+public:
+  explicit xml_reader(std::string_view xml) : xml_(xml) {}
+
+  std::string tag(std::string_view name) const { return tag_value(xml_, name); }
+  std::string_view view() const noexcept { return xml_; }
+
+  std::string first_tag(std::initializer_list<std::string_view> names) const {
+    for (const auto name : names) {
+      auto value = trim(tag(name));
+      if (!value.empty()) {
+        return value;
+      }
+    }
+    return {};
   }
 
-  std::int64_t number = 0;
-  const auto* begin = value.data();
-  const auto* end = value.data() + value.size();
-  const auto result = std::from_chars(begin, end, number);
-  return result.ec == std::errc{} ? number : 0;
-}
+private:
+  std::string_view xml_;
+};
+
+class attribute_reader {
+public:
+  explicit attribute_reader(std::string_view attrs) : attrs_(attrs) {}
+
+  std::string get(std::string_view name) const { return attr_value(attrs_, name); }
+
+private:
+  std::string_view attrs_;
+};
 
 std::vector<std::string> collect_blocks(
   std::string_view xml, std::string_view list_name, std::string_view item_names) {
@@ -121,22 +145,52 @@ std::vector<std::string> collect_blocks(
   return blocks;
 }
 
-void parse_media(moment_post& post, std::string_view xml) {
+std::vector<std::string> collect_blocks(
+  const xml_reader& xml, std::string_view list_name, std::string_view item_names) {
+  return collect_blocks(xml.view(), list_name, item_names);
+}
+
+class moment_post_parser {
+public:
+  static moment_post parse(std::string_view raw_xml) {
+    const xml_reader reader(raw_xml);
+    moment_post post {};
+    post.raw_xml = std::string(raw_xml);
+    post.content_desc =
+      reader.first_tag({ "contentDesc", "ContentDesc", "content", "desc" });
+    post.link_title = reader.first_tag({ "title", "linkTitle" });
+    post.link_url =
+      reader.first_tag({ "contentUrl", "linkUrl", "linkUrl2", "objectUrl" });
+    post.username = reader.tag("username");
+    post.create_time = parse_i64(reader.tag("createTime"));
+    post.type = parse_int(reader.tag("type"));
+    post.nickname = reader.first_tag({ "nickname", "nickName" });
+    parse_media(post, raw_xml);
+    parse_likes(post, raw_xml);
+    parse_comments(post, raw_xml);
+    parse_location(post, raw_xml);
+    return post;
+  }
+
+private:
+  static void parse_media(moment_post& post, std::string_view xml) {
   const std::regex pattern(R"(<media\b([^>]*)>([\s\S]*?)</media>)", std::regex::icase);
   for (std::cregex_iterator iter(xml.data(), xml.data() + xml.size(), pattern), end; iter != end;
        ++iter) {
     const auto attrs = (*iter)[1].str();
     const auto body = (*iter)[2].str();
+    const xml_reader body_xml(body);
+    const attribute_reader media_attrs(attrs);
 
     moment_media media{};
-    media.url = first_present({tag_value(body, "url"), attr_value(attrs, "url")});
+    media.url = first_present({body_xml.tag("url"), media_attrs.get("url")});
     media.thumb = first_present(
-      {tag_value(body, "thumb"), tag_value(body, "thumburl"), attr_value(attrs, "thumb")});
-    media.md5 = first_present({tag_value(body, "md5"), attr_value(attrs, "md5")});
-    media.token = first_present({tag_value(body, "token"), attr_value(attrs, "token")});
-    media.key = first_present({tag_value(body, "key"), attr_value(attrs, "key")});
+      {body_xml.tag("thumb"), body_xml.tag("thumburl"), media_attrs.get("thumb")});
+    media.md5 = first_present({body_xml.tag("md5"), media_attrs.get("md5")});
+    media.token = first_present({body_xml.tag("token"), media_attrs.get("token")});
+    media.key = first_present({body_xml.tag("key"), media_attrs.get("key")});
     media.enc_idx = first_present(
-      {tag_value(body, "encIdx"), tag_value(body, "enc_idx"), attr_value(attrs, "encIdx")});
+      {body_xml.tag("encIdx"), body_xml.tag("enc_idx"), media_attrs.get("encIdx")});
 
     if (!media.url.empty()) {
       media.url = normalize_sns_media_url(media.url, media.token, post.type == 15);
@@ -151,17 +205,18 @@ void parse_media(moment_post& post, std::string_view xml) {
   }
 }
 
-void parse_likes(moment_post& post, std::string_view xml) {
+  static void parse_likes(moment_post& post, std::string_view xml) {
+  const xml_reader reader(xml);
   for (const auto* list_name : {"LikeUserList", "likeUserList", "likeList", "like_user_list"}) {
-    const auto blocks = collect_blocks(xml, list_name, "LikeUser|likeUser|user_comment");
+    const auto blocks = collect_blocks(reader, list_name, "LikeUser|likeUser|user_comment");
     if (blocks.empty()) {
       continue;
     }
     for (const auto& block : blocks) {
+      const xml_reader like_xml(block);
       moment_like like{};
-      like.username = tag_value(block, "username");
-      like.nickname =
-        first_present({tag_value(block, "nickname"), tag_value(block, "nickName")});
+      like.username = like_xml.tag("username");
+      like.nickname = like_xml.first_tag({"nickname", "nickName"});
       if (!like.username.empty() || !like.nickname.empty()) {
         post.likes.push_back(std::move(like));
       }
@@ -170,28 +225,25 @@ void parse_likes(moment_post& post, std::string_view xml) {
   }
 }
 
-void parse_comments(moment_post& post, std::string_view xml) {
+  static void parse_comments(moment_post& post, std::string_view xml) {
+  const xml_reader reader(xml);
   for (const auto* list_name :
     {"CommentUserList", "commentUserList", "commentList", "comment_user_list"}) {
-    const auto blocks = collect_blocks(xml, list_name, "CommentUser|commentUser|comment|user_comment");
+    const auto blocks =
+      collect_blocks(reader, list_name, "CommentUser|commentUser|comment|user_comment");
     if (blocks.empty()) {
       continue;
     }
     for (const auto& block : blocks) {
+      const xml_reader comment_xml(block);
       moment_comment comment{};
-      comment.id = first_present(
-        {tag_value(block, "cmtid"), tag_value(block, "commentId"), tag_value(block, "id")});
-      comment.username = tag_value(block, "username");
-      comment.nickname =
-        first_present({tag_value(block, "nickname"), tag_value(block, "nickName")});
-      comment.content =
-        first_present({tag_value(block, "content"), tag_value(block, "comment")});
-      comment.ref_comment_id =
-        first_present({tag_value(block, "refCommentId"), tag_value(block, "ref_cmtid")});
-      comment.ref_username =
-        first_present({tag_value(block, "refUsername"), tag_value(block, "replyUsername")});
-      comment.ref_nickname =
-        first_present({tag_value(block, "refNickname"), tag_value(block, "replyNickname")});
+      comment.id = comment_xml.first_tag({"cmtid", "commentId", "id"});
+      comment.username = comment_xml.tag("username");
+      comment.nickname = comment_xml.first_tag({"nickname", "nickName"});
+      comment.content = comment_xml.first_tag({"content", "comment"});
+      comment.ref_comment_id = comment_xml.first_tag({"refCommentId", "ref_cmtid"});
+      comment.ref_username = comment_xml.first_tag({"refUsername", "replyUsername"});
+      comment.ref_nickname = comment_xml.first_tag({"refNickname", "replyNickname"});
       if (!comment.id.empty() || !comment.nickname.empty() || !comment.content.empty()) {
         post.comments.push_back(std::move(comment));
       }
@@ -200,38 +252,42 @@ void parse_comments(moment_post& post, std::string_view xml) {
   }
 }
 
-void parse_location(moment_post& post, std::string_view xml) {
+  static void parse_location(moment_post& post, std::string_view xml) {
   const std::regex pattern(R"(<location\b([^>]*)>)", std::regex::icase);
   std::cmatch match;
   const bool has_location_tag =
     std::regex_search(xml.data(), xml.data() + xml.size(), match, pattern);
   const std::string attrs = has_location_tag && match.size() >= 2 ? match[1].str() : std::string{};
+  const xml_reader reader(xml);
+  const attribute_reader location_attrs(attrs);
 
   moment_location location{};
   location.latitude = parse_double(first_present(
-    {attr_value(attrs, "latitude"), attr_value(attrs, "x"), tag_value(xml, "latitude"),
-      tag_value(xml, "x")}));
+    {location_attrs.get("latitude"), location_attrs.get("x"), reader.tag("latitude"),
+      reader.tag("x")}));
   location.longitude = parse_double(first_present(
-    {attr_value(attrs, "longitude"), attr_value(attrs, "y"), tag_value(xml, "longitude"),
-      tag_value(xml, "y")}));
-  location.city = first_present({attr_value(attrs, "city"), tag_value(xml, "city")});
-  location.country = first_present({attr_value(attrs, "country"), tag_value(xml, "country")});
+    {location_attrs.get("longitude"), location_attrs.get("y"), reader.tag("longitude"),
+      reader.tag("y")}));
+  location.city = first_present({location_attrs.get("city"), reader.tag("city")});
+  location.country = first_present({location_attrs.get("country"), reader.tag("country")});
   location.poi_name =
-    first_present({attr_value(attrs, "poiName"), attr_value(attrs, "poiname"),
-      tag_value(xml, "poiName"), tag_value(xml, "poiname")});
+    first_present({location_attrs.get("poiName"), location_attrs.get("poiname"),
+      reader.tag("poiName"), reader.tag("poiname")});
   location.poi_address =
-    first_present({attr_value(attrs, "poiAddress"), attr_value(attrs, "poiaddress"),
-      tag_value(xml, "poiAddress"), tag_value(xml, "poiaddress")});
+    first_present({location_attrs.get("poiAddress"), location_attrs.get("poiaddress"),
+      reader.tag("poiAddress"), reader.tag("poiaddress")});
   location.poi_address_name =
-    first_present({attr_value(attrs, "poiAddressName"), attr_value(attrs, "poiaddressname"),
-      tag_value(xml, "poiAddressName"), tag_value(xml, "poiaddressname")});
-  location.label = first_present({attr_value(attrs, "label"), tag_value(xml, "label")});
+    first_present({location_attrs.get("poiAddressName"), location_attrs.get("poiaddressname"),
+      reader.tag("poiAddressName"), reader.tag("poiaddressname")});
+  location.label = first_present({location_attrs.get("label"), reader.tag("label")});
 
   if (location.latitude || location.longitude || !location.city.empty() ||
       !location.country.empty() || !location.poi_name.empty() || !location.label.empty()) {
     post.location = std::move(location);
   }
 }
+
+};
 
 } // namespace
 
@@ -286,24 +342,7 @@ std::string normalize_sns_media_url(
 }
 
 moment_post parse_moment_xml(std::string_view raw_xml) {
-  moment_post post{};
-  post.raw_xml = std::string(raw_xml);
-  post.content_desc = first_present(
-    {tag_value(raw_xml, "contentDesc"), tag_value(raw_xml, "ContentDesc"),
-      tag_value(raw_xml, "content"), tag_value(raw_xml, "desc")});
-  post.link_title = first_present({tag_value(raw_xml, "title"), tag_value(raw_xml, "linkTitle")});
-  post.link_url = first_present(
-    {tag_value(raw_xml, "contentUrl"), tag_value(raw_xml, "linkUrl"), tag_value(raw_xml, "linkUrl2"),
-      tag_value(raw_xml, "objectUrl")});
-  post.username = tag_value(raw_xml, "username");
-  post.create_time = parse_i64(tag_value(raw_xml, "createTime"));
-  post.type = parse_int(tag_value(raw_xml, "type"));
-  post.nickname = first_present({tag_value(raw_xml, "nickname"), tag_value(raw_xml, "nickName")});
-  parse_media(post, raw_xml);
-  parse_likes(post, raw_xml);
-  parse_comments(post, raw_xml);
-  parse_location(post, raw_xml);
-  return post;
+  return moment_post_parser::parse(raw_xml);
 }
 
 moment_post parse_moment_row(const moment_row& row) {

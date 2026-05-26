@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
+#include <utility>
 
 namespace ksana::core {
 
@@ -85,36 +88,74 @@ const std::array<std::byte, 16> v1_aes_key{std::byte{'c'},
 constexpr std::size_t versioned_header_size = 15;
 constexpr std::size_t bmp_header_probe_size = 14;
 
-std::vector<std::byte> read_file(const std::filesystem::path& path) {
-  std::ifstream input(path, std::ios::binary | std::ios::ate);
-  if (!input) {
-    throw std::runtime_error("failed to open image file");
+class evp_cipher_context {
+public:
+  evp_cipher_context() : context_(EVP_CIPHER_CTX_new()) {
+    if (context_ == nullptr) {
+      throw std::runtime_error("failed to create image aes context");
+    }
   }
 
-  const auto size = input.tellg();
-  if (size <= 0) {
-    return {};
+  EVP_CIPHER_CTX* get() const noexcept { return context_.get(); }
+
+private:
+  struct deleter {
+    void operator()(EVP_CIPHER_CTX* context) const noexcept { EVP_CIPHER_CTX_free(context); }
+  };
+
+  std::unique_ptr<EVP_CIPHER_CTX, deleter> context_;
+};
+
+struct image_decrypt_options {
+  std::optional<std::reference_wrapper<const std::vector<std::byte>>> aes_key;
+  std::byte xor_key = std::byte{0x88};
+};
+
+class image_file {
+public:
+  explicit image_file(const std::filesystem::path& path) : bytes_(read(path)) {}
+
+  const std::vector<std::byte>& bytes() const noexcept { return bytes_; }
+
+  bool has_prefix(const std::array<std::byte, 6>& prefix) const {
+    return bytes_.size() >= prefix.size() &&
+           std::equal(prefix.begin(), prefix.end(), bytes_.begin());
   }
 
-  std::vector<std::byte> data(static_cast<std::size_t>(size));
-  input.seekg(0);
-  input.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
-  return data;
-}
+  static std::vector<std::byte> read(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input) {
+      throw std::runtime_error("failed to open image file");
+    }
 
-void write_file(const std::filesystem::path& path, const std::vector<std::byte>& data) {
-  if (path.has_parent_path()) {
-    std::filesystem::create_directories(path.parent_path());
+    const auto size = input.tellg();
+    if (size <= 0) {
+      return {};
+    }
+
+    std::vector<std::byte> data(static_cast<std::size_t>(size));
+    input.seekg(0);
+    input.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    return data;
   }
 
-  std::ofstream output(path, std::ios::binary | std::ios::trunc);
-  if (!output) {
-    throw std::runtime_error("failed to open output image file");
+  static void write(const std::filesystem::path& path, const std::vector<std::byte>& data) {
+    if (path.has_parent_path()) {
+      std::filesystem::create_directories(path.parent_path());
+    }
+
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (!output) {
+      throw std::runtime_error("failed to open output image file");
+    }
+
+    output.write(
+      reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
   }
 
-  output.write(
-    reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-}
+private:
+  std::vector<std::byte> bytes_;
+};
 
 bool matches_magic(const std::vector<std::byte>& data, const image_signature& signature) {
   if (data.size() < signature.offset + signature.magic.size()) {
@@ -171,29 +212,25 @@ std::vector<std::byte> aes_128_ecb_decrypt(
     throw std::runtime_error("image aes key must be 16 bytes");
   }
 
-  EVP_CIPHER_CTX* context = EVP_CIPHER_CTX_new();
-  if (context == nullptr) {
-    throw std::runtime_error("failed to create image aes context");
-  }
+  const evp_cipher_context context;
 
   std::vector<std::byte> decrypted(encrypted.size() + 16);
   int output_size = 0;
   int final_size = 0;
   const bool ok =
-    EVP_DecryptInit_ex(context,
+    EVP_DecryptInit_ex(context.get(),
       EVP_aes_128_ecb(),
       nullptr,
       reinterpret_cast<const unsigned char*>(aes_key.data()),
       nullptr) == 1 &&
-    EVP_DecryptUpdate(context,
+    EVP_DecryptUpdate(context.get(),
       reinterpret_cast<unsigned char*>(decrypted.data()),
       &output_size,
       reinterpret_cast<const unsigned char*>(encrypted.data()),
       static_cast<int>(encrypted.size())) == 1 &&
     EVP_DecryptFinal_ex(
-      context, reinterpret_cast<unsigned char*>(decrypted.data()) + output_size, &final_size) == 1;
-
-  EVP_CIPHER_CTX_free(context);
+      context.get(), reinterpret_cast<unsigned char*>(decrypted.data()) + output_size, &final_size) ==
+      1;
 
   if (!ok) {
     throw std::runtime_error("failed to decrypt versioned image aes data");
@@ -257,46 +294,137 @@ bool is_candidate_path(const std::filesystem::path& path) {
          extension == ".hevc" || extension.empty();
 }
 
-std::filesystem::path make_output_path(const std::filesystem::path& input_path,
-  const std::filesystem::path& output_dir,
-  image_format format) {
-  return output_dir / (input_path.stem().string() + image_format_extension(format));
-}
-
-std::filesystem::path make_output_path(const std::filesystem::path& input_path,
-  const std::filesystem::path& input_root,
-  const std::filesystem::path& output_dir,
-  image_format format) {
-  const auto relative_path = std::filesystem::relative(input_path, input_root);
-  const auto output_path = output_dir / relative_path;
-  return output_path.parent_path() / (output_path.stem().string() + image_format_extension(format));
-}
-
-std::optional<image_decrypt_result> decrypt_image_data(const std::filesystem::path& encrypted_path,
-  const std::filesystem::path& output_path,
-  std::vector<std::byte> data,
-  const std::vector<std::byte>* aes_key,
-  std::byte xor_key) {
-  image_decrypt_result result{};
-  result.input_path = encrypted_path;
-
-  if (has_prefix(data, v1_magic)) {
-    data = decrypt_versioned_image_bytes(
-      data, std::vector<std::byte>(v1_aes_key.begin(), v1_aes_key.end()), std::byte{0x88});
+class image_output_path {
+public:
+  static std::filesystem::path for_file(const std::filesystem::path& input_path,
+    const std::filesystem::path& output_dir,
+    image_format format) {
+    return output_dir / (input_path.stem().string() + image_format_extension(format));
   }
-  else if (has_prefix(data, v2_magic)) {
-    if (aes_key == nullptr) {
+
+  static std::filesystem::path for_relative_file(const std::filesystem::path& input_path,
+    const std::filesystem::path& input_root,
+    const std::filesystem::path& output_dir,
+    image_format format) {
+    const auto relative_path = std::filesystem::relative(input_path, input_root);
+    const auto output_path = output_dir / relative_path;
+    return output_path.parent_path() /
+           (output_path.stem().string() + image_format_extension(format));
+  }
+};
+
+class image_decryptor_engine {
+public:
+  static std::optional<image_decrypt_result> decrypt_data(
+    const std::filesystem::path& encrypted_path,
+    const std::filesystem::path& output_path,
+    std::vector<std::byte> data,
+    const image_decrypt_options& options) {
+    image_decrypt_result result {};
+    result.input_path = encrypted_path;
+
+    if (!decode_versioned_data(data, result, options)) {
       return std::nullopt;
     }
-    data = decrypt_versioned_image_bytes(data, *aes_key, xor_key);
-    result.xor_key = xor_key;
+
+    normalize_xor_data(data, result);
+    if (result.format == image_format::unknown) {
+      return std::nullopt;
+    }
+
+    result.output_path = output_path.parent_path() /
+                         (output_path.stem().string() + image_format_extension(result.format));
+    image_file::write(result.output_path, data);
+    return result;
   }
 
-  result.format = detect_image_format(data);
-  if (result.format == image_format::unknown) {
+  static std::optional<image_decrypt_result> decrypt_to_relative_path(
+    const std::filesystem::path& encrypted_path,
+    const std::filesystem::path& input_root,
+    const std::filesystem::path& output_dir,
+    const image_decrypt_options& options) {
+    const auto relative_path = std::filesystem::relative(encrypted_path, input_root);
+    return decrypt_data(
+      encrypted_path, output_dir / relative_path, image_file::read(encrypted_path), options);
+  }
+
+  static std::vector<image_decrypt_result> decrypt_directory(
+    const std::filesystem::path& input_dir,
+    const std::filesystem::path& output_dir,
+    const image_decrypt_options& options) {
+    std::vector<image_decrypt_result> results;
+    if (!std::filesystem::is_directory(input_dir)) {
+      return results;
+    }
+
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(input_dir)) {
+      if (!entry.is_regular_file() || !is_candidate_path(entry.path())) {
+        continue;
+      }
+
+      auto result = decrypt_to_relative_path(entry.path(), input_dir, output_dir, options);
+      if (result) {
+        results.push_back(std::move(*result));
+      }
+    }
+
+    return results;
+  }
+
+  static std::optional<image_decrypt_result> decrypt_with_xor(
+    const std::filesystem::path& encrypted_path,
+    const std::filesystem::path& output_dir,
+    std::byte xor_key) {
+    auto data = image_file::read(encrypted_path);
+    for (auto& byte : data) {
+      byte ^= xor_key;
+    }
+
+    image_decrypt_result result {};
+    result.input_path = encrypted_path;
+    result.format = detect_image_format(data);
+    result.xor_key = xor_key;
+    if (result.format == image_format::unknown) {
+      return std::nullopt;
+    }
+
+    result.output_path = image_output_path::for_file(encrypted_path, output_dir, result.format);
+    image_file::write(result.output_path, data);
+    return result;
+  }
+
+private:
+  static bool decode_versioned_data(std::vector<std::byte>& data,
+    image_decrypt_result& result,
+    const image_decrypt_options& options) {
+    if (has_prefix(data, v1_magic)) {
+      data = decrypt_versioned_image_bytes(
+        data, std::vector<std::byte>(v1_aes_key.begin(), v1_aes_key.end()), std::byte { 0x88 });
+      return true;
+    }
+
+    if (!has_prefix(data, v2_magic)) {
+      return true;
+    }
+
+    if (!options.aes_key) {
+      return false;
+    }
+
+    data = decrypt_versioned_image_bytes(data, options.aes_key->get(), options.xor_key);
+    result.xor_key = options.xor_key;
+    return true;
+  }
+
+  static void normalize_xor_data(std::vector<std::byte>& data, image_decrypt_result& result) {
+    result.format = detect_image_format(data);
+    if (result.format != image_format::unknown) {
+      return;
+    }
+
     result.xor_key = detect_image_xor_key(data);
     if (!result.xor_key) {
-      return std::nullopt;
+      return;
     }
 
     for (auto& byte : data) {
@@ -304,27 +432,7 @@ std::optional<image_decrypt_result> decrypt_image_data(const std::filesystem::pa
     }
     result.format = detect_image_format(data);
   }
-
-  if (result.format == image_format::unknown) {
-    return std::nullopt;
-  }
-
-  result.output_path = output_path.parent_path() /
-                       (output_path.stem().string() + image_format_extension(result.format));
-  write_file(result.output_path, data);
-  return result;
-}
-
-std::optional<image_decrypt_result> decrypt_image_to_relative_path(
-  const std::filesystem::path& encrypted_path,
-  const std::filesystem::path& input_root,
-  const std::filesystem::path& output_dir,
-  const std::vector<std::byte>* aes_key,
-  std::byte xor_key) {
-  const auto relative_path = std::filesystem::relative(encrypted_path, input_root);
-  return decrypt_image_data(
-    encrypted_path, output_dir / relative_path, read_file(encrypted_path), aes_key, xor_key);
-}
+};
 
 } // namespace
 
@@ -408,17 +516,17 @@ std::optional<std::byte> detect_image_xor_key(const std::vector<std::byte>& data
 }
 
 std::optional<std::byte> detect_image_xor_key(const std::filesystem::path& encrypted_path) {
-  return detect_image_xor_key(read_file(encrypted_path));
+  return detect_image_xor_key(image_file(encrypted_path).bytes());
 }
 bool is_image_v2(const std::filesystem::path& encrypted_path) {
-  return has_prefix(read_file(encrypted_path), v2_magic);
+  return image_file(encrypted_path).has_prefix(v2_magic);
 }
 
 bool validate_image_v2_key(const std::filesystem::path& encrypted_path,
   const std::vector<std::byte>& aes_key,
   std::byte xor_key) {
   try {
-    auto data = read_file(encrypted_path);
+    auto data = image_file::read(encrypted_path);
     if (!has_prefix(data, v2_magic)) {
       return false;
     }
@@ -433,91 +541,41 @@ bool validate_image_v2_key(const std::filesystem::path& encrypted_path,
 
 std::optional<image_decrypt_result> decrypt_image(
   const std::filesystem::path& encrypted_path, const std::filesystem::path& output_dir) {
-  return decrypt_image_data(encrypted_path,
+  return image_decryptor_engine::decrypt_data(encrypted_path,
     output_dir / encrypted_path.filename(),
-    read_file(encrypted_path),
-    nullptr,
-    std::byte{0x88});
+    image_file::read(encrypted_path),
+    {});
 }
 
 std::optional<image_decrypt_result> decrypt_image_v2(const std::filesystem::path& encrypted_path,
   const std::filesystem::path& output_dir,
   const std::vector<std::byte>& aes_key,
   std::byte xor_key) {
-  const auto data = read_file(encrypted_path);
+  const auto data = image_file::read(encrypted_path);
   if (!has_prefix(data, v2_magic)) {
     return std::nullopt;
   }
 
-  return decrypt_image_data(
-    encrypted_path, output_dir / encrypted_path.filename(), data, &aes_key, xor_key);
+  return image_decryptor_engine::decrypt_data(
+    encrypted_path, output_dir / encrypted_path.filename(), data, { std::cref(aes_key), xor_key });
 }
 
 std::optional<image_decrypt_result> decrypt_image(const std::filesystem::path& encrypted_path,
   const std::filesystem::path& output_dir,
   std::byte xor_key) {
-  auto data = read_file(encrypted_path);
-  for (auto& byte : data) {
-    byte ^= xor_key;
-  }
-
-  image_decrypt_result result{};
-  result.input_path = encrypted_path;
-  result.format = detect_image_format(data);
-  result.xor_key = xor_key;
-  if (result.format == image_format::unknown) {
-    return std::nullopt;
-  }
-
-  result.output_path = make_output_path(encrypted_path, output_dir, result.format);
-  write_file(result.output_path, data);
-  return result;
+  return image_decryptor_engine::decrypt_with_xor(encrypted_path, output_dir, xor_key);
 }
 
 std::vector<image_decrypt_result> decrypt_images(
   const std::filesystem::path& input_dir, const std::filesystem::path& output_dir) {
-  std::vector<image_decrypt_result> results;
-  if (!std::filesystem::is_directory(input_dir)) {
-    return results;
-  }
-
-  for (const auto& entry : std::filesystem::recursive_directory_iterator(input_dir)) {
-    if (!entry.is_regular_file() || !is_candidate_path(entry.path())) {
-      continue;
-    }
-
-    auto result =
-      decrypt_image_to_relative_path(entry.path(), input_dir, output_dir, nullptr, std::byte{0x88});
-    if (result) {
-      results.push_back(std::move(*result));
-    }
-  }
-
-  return results;
+  return image_decryptor_engine::decrypt_directory(input_dir, output_dir, {});
 }
 
 std::vector<image_decrypt_result> decrypt_images(const std::filesystem::path& input_dir,
   const std::filesystem::path& output_dir,
   const std::vector<std::byte>& aes_key,
   std::byte xor_key) {
-  std::vector<image_decrypt_result> results;
-  if (!std::filesystem::is_directory(input_dir)) {
-    return results;
-  }
-
-  for (const auto& entry : std::filesystem::recursive_directory_iterator(input_dir)) {
-    if (!entry.is_regular_file() || !is_candidate_path(entry.path())) {
-      continue;
-    }
-
-    auto result =
-      decrypt_image_to_relative_path(entry.path(), input_dir, output_dir, &aes_key, xor_key);
-    if (result) {
-      results.push_back(std::move(*result));
-    }
-  }
-
-  return results;
+  return image_decryptor_engine::decrypt_directory(input_dir, output_dir, { std::cref(aes_key), xor_key });
 }
 
 } // namespace ksana::core

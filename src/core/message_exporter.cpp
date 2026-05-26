@@ -1,0 +1,933 @@
+#include <ksana/core/message_exporter.h>
+
+#include <ksana/core/image_resource.h>
+
+#include <sqlite3.h>
+
+#include <algorithm>
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <initializer_list>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace ksana::core {
+
+namespace {
+
+template<typename Number>
+Number parse_or(std::string_view text, Number fallback) {
+  Number value{};
+  const auto* begin = text.data();
+  const auto* end = text.data() + text.size();
+  const auto result = std::from_chars(begin, end, value);
+  return result.ec == std::errc{} ? value : fallback;
+}
+
+std::optional<unsigned int> parse_unsigned_int(
+  std::string_view text, int base = 10, unsigned int max = ~0u) {
+  unsigned int value = 0;
+  const auto* begin = text.data();
+  const auto* end = text.data() + text.size();
+  const auto result = std::from_chars(begin, end, value, base);
+  if (result.ec != std::errc{} || result.ptr != end || value > max) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+std::optional<std::byte> hex_byte(std::string_view text) {
+  if (text.size() != 2) {
+    return std::nullopt;
+  }
+
+  const auto value = parse_unsigned_int(text, 16, 0xff);
+  if (!value) {
+    return std::nullopt;
+  }
+  return std::byte{static_cast<unsigned char>(*value)};
+}
+
+std::optional<std::vector<std::byte>> hex_bytes(std::string_view hex) {
+  if (hex.size() % 2 != 0) {
+    return std::nullopt;
+  }
+
+  std::vector<std::byte> output;
+  output.reserve(hex.size() / 2);
+  for (std::size_t index = 0; index < hex.size(); index += 2) {
+    auto parsed = hex_byte(hex.substr(index, 2));
+    if (!parsed) {
+      return std::nullopt;
+    }
+    output.push_back(*parsed);
+  }
+  return output;
+}
+
+std::string hex_text(std::string_view hex) {
+  const auto bytes = hex_bytes(hex);
+  if (!bytes) {
+    return {};
+  }
+
+  std::string output;
+  output.reserve(bytes->size());
+  for (const auto byte : *bytes) {
+    const auto value = std::to_integer<unsigned char>(byte);
+    if (value != 0) {
+      output.push_back(static_cast<char>(value));
+    }
+  }
+  return output;
+}
+
+class sqlite_database {
+public:
+  explicit sqlite_database(const std::filesystem::path& db_path) {
+    sqlite3* handle = nullptr;
+    if (sqlite3_open_v2(db_path.string().c_str(), &handle, SQLITE_OPEN_READONLY, nullptr) !=
+        SQLITE_OK) {
+      std::string message = handle != nullptr ? sqlite3_errmsg(handle) : "failed to open sqlite";
+      if (handle != nullptr) {
+        sqlite3_close(handle);
+      }
+      throw std::runtime_error(message);
+    }
+    db_.reset(handle);
+  }
+
+  sqlite_database(const sqlite_database&) = delete;
+  sqlite_database& operator=(const sqlite_database&) = delete;
+
+  std::vector<std::vector<std::string>> rows(const std::string& sql) const {
+    sqlite_statement statement(*db_, sql);
+    return statement.rows();
+  }
+
+private:
+  struct database_deleter {
+    void operator()(sqlite3* db) const noexcept { sqlite3_close(db); }
+  };
+
+  using database_handle = std::unique_ptr<sqlite3, database_deleter>;
+
+  class sqlite_statement {
+  public:
+    sqlite_statement(sqlite3& db, const std::string& sql) : db_(db) {
+      sqlite3_stmt* statement = nullptr;
+      if (sqlite3_prepare_v2(&db_, sql.c_str(), -1, &statement, nullptr) != SQLITE_OK) {
+        throw std::runtime_error(sqlite3_errmsg(&db_));
+      }
+      statement_.reset(statement);
+    }
+
+    std::vector<std::vector<std::string>> rows() {
+      std::vector<std::vector<std::string>> result;
+      while (true) {
+        const int step = sqlite3_step(statement_.get());
+        if (step == SQLITE_DONE) {
+          return result;
+        }
+        if (step != SQLITE_ROW) {
+          throw std::runtime_error(sqlite3_errmsg(&db_));
+        }
+
+        std::vector<std::string> row;
+        const int column_count = sqlite3_column_count(statement_.get());
+        row.reserve(static_cast<std::size_t>(column_count));
+        for (int column = 0; column < column_count; ++column) {
+          row.push_back(column_text(column));
+        }
+        result.push_back(std::move(row));
+      }
+    }
+
+  private:
+    std::string column_text(int column) const {
+      const auto* text = sqlite3_column_text(statement_.get(), column);
+      const auto size = sqlite3_column_bytes(statement_.get(), column);
+      if (text == nullptr || size <= 0) {
+        return {};
+      }
+      return std::string(reinterpret_cast<const char*>(text), static_cast<std::size_t>(size));
+    }
+
+    struct statement_deleter {
+      void operator()(sqlite3_stmt* statement) const noexcept { sqlite3_finalize(statement); }
+    };
+
+    sqlite3& db_;
+    std::unique_ptr<sqlite3_stmt, statement_deleter> statement_;
+  };
+
+  database_handle db_;
+};
+
+class proto_reader {
+public:
+  explicit proto_reader(std::span<const std::byte> bytes) : bytes_(bytes) {}
+
+  bool done() const { return position_ == bytes_.size(); }
+
+  bool read_key(std::uint32_t& field_number, std::uint8_t& wire_type) {
+    std::uint64_t key = 0;
+    if (!read_varint(key) || key == 0) {
+      return false;
+    }
+    field_number = static_cast<std::uint32_t>(key >> 3);
+    wire_type = static_cast<std::uint8_t>(key & 0x07);
+    return true;
+  }
+
+  bool read_varint(std::uint64_t& value) {
+    value = 0;
+    for (int shift = 0; shift <= 63; shift += 7) {
+      if (position_ >= bytes_.size()) {
+        return false;
+      }
+      const auto byte = std::to_integer<unsigned char>(bytes_[position_++]);
+      value |= static_cast<std::uint64_t>(byte & 0x7f) << shift;
+      if ((byte & 0x80) == 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool read_bytes(std::span<const std::byte>& value) {
+    std::uint64_t size = 0;
+    if (!read_varint(size) || size > bytes_.size() - position_) {
+      return false;
+    }
+    value = bytes_.subspan(position_, static_cast<std::size_t>(size));
+    position_ += static_cast<std::size_t>(size);
+    return true;
+  }
+
+  bool skip(std::uint8_t wire_type) {
+    switch (wire_type) {
+    case 0: {
+      std::uint64_t ignored = 0;
+      return read_varint(ignored);
+    }
+    case 1:
+      return skip_fixed(8);
+    case 2: {
+      std::span<const std::byte> ignored;
+      return read_bytes(ignored);
+    }
+    case 5:
+      return skip_fixed(4);
+    default:
+      return false;
+    }
+  }
+
+private:
+  bool skip_fixed(std::size_t size) {
+    if (size > bytes_.size() - position_) {
+      return false;
+    }
+    position_ += size;
+    return true;
+  }
+
+  std::span<const std::byte> bytes_;
+  std::size_t position_ = 0;
+};
+
+std::string proto_text(std::span<const std::byte> bytes) {
+  std::string text;
+  text.reserve(bytes.size());
+  for (const auto byte : bytes) {
+    text.push_back(static_cast<char>(std::to_integer<unsigned char>(byte)));
+  }
+  return text;
+}
+
+std::optional<chat_room_member_profile> parse_room_member_record(
+  std::span<const std::byte> record) {
+  proto_reader reader(record);
+  chat_room_member_profile member{};
+
+  while (!reader.done()) {
+    std::uint32_t field_number = 0;
+    std::uint8_t wire_type = 0;
+    if (!reader.read_key(field_number, wire_type)) {
+      return std::nullopt;
+    }
+
+    if (wire_type == 2 && (field_number == 1 || field_number == 2)) {
+      std::span<const std::byte> value;
+      if (!reader.read_bytes(value)) {
+        return std::nullopt;
+      }
+      if (field_number == 1) {
+        member.username = proto_text(value);
+      }
+      else {
+        member.room_display_name = proto_text(value);
+      }
+      continue;
+    }
+
+    if (!reader.skip(wire_type)) {
+      return std::nullopt;
+    }
+  }
+
+  if (member.username.empty()) {
+    return std::nullopt;
+  }
+  return member;
+}
+
+std::vector<chat_room_member_profile> parse_room_members_ext_buffer(
+  std::string_view ext_buffer_hex) {
+  const auto ext_buffer = hex_bytes(ext_buffer_hex);
+  if (!ext_buffer) {
+    return {};
+  }
+
+  std::vector<chat_room_member_profile> members;
+  proto_reader reader{std::span<const std::byte>(*ext_buffer)};
+  while (!reader.done()) {
+    std::uint32_t field_number = 0;
+    std::uint8_t wire_type = 0;
+    if (!reader.read_key(field_number, wire_type)) {
+      return members;
+    }
+
+    if (field_number == 1 && wire_type == 2) {
+      std::span<const std::byte> record;
+      if (!reader.read_bytes(record)) {
+        return members;
+      }
+      if (auto member = parse_room_member_record(record)) {
+        members.push_back(std::move(*member));
+      }
+      continue;
+    }
+
+    if (!reader.skip(wire_type)) {
+      return members;
+    }
+  }
+  return members;
+}
+
+std::string first_present(std::initializer_list<std::string_view> values) {
+  for (const auto value : values) {
+    if (!value.empty()) {
+      return std::string(value);
+    }
+  }
+  return {};
+}
+
+std::string quote_identifier(std::string_view name) {
+  std::string output = "\"";
+  for (const char value : name) {
+    if (value == '"') {
+      output += "\"\"";
+    }
+    else {
+      output.push_back(value);
+    }
+  }
+  output += '"';
+  return output;
+}
+
+std::set<std::string> load_columns(const sqlite_database& sqlite, std::string_view table) {
+  std::set<std::string> columns;
+  for (const auto& parts :
+    sqlite.rows(std::format("pragma table_info({});", quote_identifier(table)))) {
+    if (parts.size() >= 2) {
+      columns.insert(parts[1]);
+    }
+  }
+  return columns;
+}
+
+std::optional<std::string> first_column(
+  const std::set<std::string>& columns, std::initializer_list<std::string_view> candidates) {
+  for (const auto candidate : candidates) {
+    if (columns.find(std::string(candidate)) != columns.end()) {
+      return std::string(candidate);
+    }
+  }
+  return std::nullopt;
+}
+
+std::string int_expr(const std::optional<std::string>& column) {
+  return column ? "coalesce(" + quote_identifier(*column) + ", 0)" : "0";
+}
+
+std::string text_expr(const std::optional<std::string>& column) {
+  return column ? "coalesce(" + quote_identifier(*column) + ", '')" : "''";
+}
+
+std::string hex_expr(const std::optional<std::string>& column) {
+  return column ? "hex(coalesce(" + quote_identifier(*column) + ", ''))" : "''";
+}
+
+std::vector<std::string> load_message_tables(const sqlite_database& sqlite) {
+  std::vector<std::string> tables;
+  const auto rows = sqlite.rows(
+    "select name from sqlite_master where type='table' and name glob 'Msg_*' order by name;");
+  for (const auto& parts : rows) {
+    if (!parts.empty()) {
+      tables.push_back(parts[0]);
+    }
+  }
+  return tables;
+}
+
+std::map<std::int64_t, std::string> load_name_map(const sqlite_database& sqlite) {
+  std::map<std::int64_t, std::string> names;
+  const auto columns = load_columns(sqlite, "Name2Id");
+  if (columns.empty()) {
+    return names;
+  }
+
+  const auto name_col = first_column(columns,
+    {"user_name", "UserName", "userName", "UsrName", "usrName", "username", "name", "Name"});
+  if (!name_col) {
+    return names;
+  }
+
+  const auto sql =
+    std::format("select rowid, {} from {};", text_expr(name_col), quote_identifier("Name2Id"));
+  for (const auto& parts : sqlite.rows(sql)) {
+    if (parts.size() >= 2 && !parts[1].empty()) {
+      names.emplace(parse_or<std::int64_t>(parts[0], 0), parts[1]);
+    }
+  }
+  return names;
+}
+
+std::map<std::string, std::string> build_table_conversation_map(
+  const std::map<std::int64_t, std::string>& names) {
+  std::map<std::string, std::string> conversations;
+  for (const auto& [_, user_name] : names) {
+    if (!user_name.empty()) {
+      conversations.emplace("Msg_" + wechat_md5_hex(user_name), user_name);
+    }
+  }
+  return conversations;
+}
+
+std::string resolve_table_conversation(
+  const std::map<std::string, std::string>& conversations, std::string_view table) {
+  const auto iter = conversations.find(std::string(table));
+  return iter == conversations.end() ? std::string{} : iter->second;
+}
+
+std::string resolve_name(
+  const std::map<std::int64_t, std::string>& names, std::int64_t id, std::string direct_value) {
+  if (!direct_value.empty()) {
+    return direct_value;
+  }
+
+  const auto iter = names.find(id);
+  return iter == names.end() ? std::string{} : iter->second;
+}
+
+bool is_likely_text_content(std::string_view text) {
+  if (text.empty()) {
+    return false;
+  }
+
+  std::size_t control_count = 0;
+  for (const unsigned char value : text) {
+    if (value == '\n' || value == '\r' || value == '\t') {
+      continue;
+    }
+    if (value < 0x20) {
+      ++control_count;
+    }
+  }
+  return control_count == 0;
+}
+
+bool is_valid_utf8(std::string_view text) {
+  const auto continuation = [](unsigned char value) { return (value & 0xc0) == 0x80; };
+
+  for (std::size_t index = 0; index < text.size();) {
+    const auto first = static_cast<unsigned char>(text[index]);
+    if (first <= 0x7f) {
+      ++index;
+      continue;
+    }
+
+    std::size_t width = 0;
+    char32_t codepoint = 0;
+    if (first >= 0xc2 && first <= 0xdf) {
+      width = 2;
+      codepoint = first & 0x1f;
+    }
+    else if (first >= 0xe0 && first <= 0xef) {
+      width = 3;
+      codepoint = first & 0x0f;
+    }
+    else if (first >= 0xf0 && first <= 0xf4) {
+      width = 4;
+      codepoint = first & 0x07;
+    }
+    else {
+      return false;
+    }
+
+    if (index + width > text.size()) {
+      return false;
+    }
+
+    for (std::size_t offset = 1; offset < width; ++offset) {
+      const auto next = static_cast<unsigned char>(text[index + offset]);
+      if (!continuation(next)) {
+        return false;
+      }
+      codepoint = (codepoint << 6) | (next & 0x3f);
+    }
+
+    if ((width == 3 && codepoint < 0x800) || (width == 4 && codepoint < 0x10000) ||
+        codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff)) {
+      return false;
+    }
+
+    index += width;
+  }
+  return true;
+}
+
+bool is_exportable_text_content(std::string_view text) {
+  return is_likely_text_content(text) && is_valid_utf8(text);
+}
+
+std::string decode_message_content(std::string_view raw_hex) {
+  const auto content_bytes = hex_bytes(raw_hex);
+  if (!content_bytes) {
+    return {};
+  }
+
+  if (const auto decompressed =
+        decompress_zstd_message_content(std::span<const std::byte>(*content_bytes))) {
+    return is_exportable_text_content(*decompressed) ? *decompressed : std::string{};
+  }
+
+  auto text = hex_text(raw_hex);
+  return is_exportable_text_content(text) ? text : std::string{};
+}
+
+std::string avatar_extension(std::span<const std::byte> bytes) {
+  const auto byte_at = [&](std::size_t index) {
+    return index < bytes.size() ? std::to_integer<unsigned char>(bytes[index]) : 0;
+  };
+
+  if (bytes.size() >= 3 && byte_at(0) == 0xff && byte_at(1) == 0xd8 && byte_at(2) == 0xff) {
+    return ".jpg";
+  }
+  if (bytes.size() >= 8 && byte_at(0) == 0x89 && byte_at(1) == 0x50 && byte_at(2) == 0x4e &&
+      byte_at(3) == 0x47) {
+    return ".png";
+  }
+  if (bytes.size() >= 6 && byte_at(0) == 0x47 && byte_at(1) == 0x49 && byte_at(2) == 0x46) {
+    return ".gif";
+  }
+  if (bytes.size() >= 12 && byte_at(0) == 0x52 && byte_at(1) == 0x49 && byte_at(2) == 0x46 &&
+      byte_at(8) == 0x57 && byte_at(9) == 0x45 && byte_at(10) == 0x42 && byte_at(11) == 0x50) {
+    return ".webp";
+  }
+  if (bytes.size() >= 2 && byte_at(0) == 0x42 && byte_at(1) == 0x4d) {
+    return ".bmp";
+  }
+  return ".bin";
+}
+
+std::filesystem::path write_avatar_file(
+  const std::filesystem::path& output_dir, std::string_view md5, std::span<const std::byte> bytes) {
+  if (md5.empty() || bytes.empty()) {
+    return {};
+  }
+
+  std::filesystem::create_directories(output_dir);
+  const auto path = output_dir / (std::string(md5) + avatar_extension(bytes));
+  if (std::filesystem::is_regular_file(path) && std::filesystem::file_size(path) == bytes.size()) {
+    return path;
+  }
+
+  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+  if (!output) {
+    throw std::runtime_error("failed to write avatar image");
+  }
+  output.write(
+    reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  if (!output) {
+    throw std::runtime_error("failed to write avatar image");
+  }
+  return path;
+}
+
+class contact_index {
+public:
+  static contact_index load(const std::filesystem::path& db_path) {
+    contact_index index;
+    const sqlite_database sqlite(db_path);
+    index.load_contacts(sqlite);
+    index.load_chat_rooms(sqlite);
+    index.load_members(sqlite);
+    index.load_room_member_profiles(sqlite);
+    return index;
+  }
+
+  chat_message_enrichment enrich(const chat_message& message) const {
+    chat_message_enrichment enrichment{};
+    if (const auto* value = contact_by_username(message.conversation)) {
+      enrichment.conversation_contact = *value;
+    }
+    if (const auto* value = room_by_username(message.conversation)) {
+      enrichment.room = *value;
+    }
+    if (const auto* value = contact_by_username(message.sender)) {
+      enrichment.sender = *value;
+    }
+    if (message.is_group && !message.conversation.empty() && !message.sender.empty()) {
+      enrichment.sender_is_room_member = is_room_member(message.conversation, message.sender);
+      if (const auto* value = room_member_by_username(message.conversation, message.sender)) {
+        enrichment.room_member = *value;
+      }
+    }
+    return enrichment;
+  }
+
+private:
+  const chat_contact_profile* contact_by_username(std::string_view username) const {
+    const auto iter = contact_by_username_.find(std::string(username));
+    return iter == contact_by_username_.end() ? nullptr : &iter->second;
+  }
+
+  const chat_room_profile* room_by_username(std::string_view username) const {
+    const auto iter = room_by_username_.find(std::string(username));
+    return iter == room_by_username_.end() ? nullptr : &iter->second;
+  }
+
+  bool is_room_member(std::string_view room_username, std::string_view member_username) const {
+    const auto room_iter = member_usernames_by_room_.find(std::string(room_username));
+    if (room_iter == member_usernames_by_room_.end()) {
+      return false;
+    }
+    const auto& members = room_iter->second;
+    return members.find(std::string(member_username)) != members.end();
+  }
+
+  const chat_room_member_profile* room_member_by_username(
+    std::string_view room_username, std::string_view member_username) const {
+    const auto room_iter = member_profiles_by_room_.find(std::string(room_username));
+    if (room_iter == member_profiles_by_room_.end()) {
+      return nullptr;
+    }
+    const auto member_iter = room_iter->second.find(std::string(member_username));
+    return member_iter == room_iter->second.end() ? nullptr : &member_iter->second;
+  }
+
+  void load_contacts(const sqlite_database& sqlite) {
+    const auto sql =
+      "select id, coalesce(username,''), coalesce(nick_name,''), coalesce(remark,''), "
+      "coalesce(alias,''), coalesce(big_head_url,''), coalesce(small_head_url,'') from contact;";
+    for (const auto& parts : sqlite.rows(sql)) {
+      if (parts.size() < 7 || parts[1].empty()) {
+        continue;
+      }
+
+      chat_contact_profile contact{};
+      contact.id = parse_or<std::int64_t>(parts[0], 0);
+      contact.username = parts[1];
+      contact.nickname = parts[2];
+      contact.remark = parts[3];
+      contact.alias = parts[4];
+      contact.big_head_url = parts[5];
+      contact.small_head_url = parts[6];
+      contact.display_name =
+        first_present({contact.remark, contact.nickname, contact.alias, contact.username});
+      contact_by_id_.emplace(contact.id, contact.username);
+      contact_by_username_.emplace(contact.username, std::move(contact));
+    }
+  }
+
+  void load_chat_rooms(const sqlite_database& sqlite) {
+    const auto sql =
+      "select cr.id, coalesce(cr.username,''), coalesce(c.nick_name,''), coalesce(c.remark,''), "
+      "coalesce(cr.owner,''), count(cm.member_id) "
+      "from chat_room cr "
+      "left join contact c on c.id = cr.id "
+      "left join chatroom_member cm on cm.room_id = cr.id "
+      "group by cr.id, cr.username, c.nick_name, c.remark, cr.owner;";
+    for (const auto& parts : sqlite.rows(sql)) {
+      if (parts.size() < 6 || parts[1].empty()) {
+        continue;
+      }
+
+      chat_room_profile room{};
+      room.username = parts[1];
+      room.display_name = first_present({parts[3], parts[2], parts[1]});
+      room.owner = parts[4];
+      room.member_count = parse_or<std::size_t>(parts[5], std::size_t{0});
+      room_username_by_id_.emplace(parse_or<std::int64_t>(parts[0], 0), room.username);
+      room_by_username_.emplace(room.username, std::move(room));
+    }
+  }
+
+  void load_members(const sqlite_database& sqlite) {
+    for (const auto& parts : sqlite.rows("select room_id, member_id from chatroom_member;")) {
+      if (parts.size() < 2) {
+        continue;
+      }
+      const auto room_iter = room_username_by_id_.find(parse_or<std::int64_t>(parts[0], 0));
+      const auto member_iter = contact_by_id_.find(parse_or<std::int64_t>(parts[1], 0));
+      if (room_iter != room_username_by_id_.end() && member_iter != contact_by_id_.end()) {
+        member_usernames_by_room_[room_iter->second].insert(member_iter->second);
+      }
+    }
+  }
+
+  void load_room_member_profiles(const sqlite_database& sqlite) {
+    const auto sql = "select coalesce(username,''), hex(coalesce(ext_buffer,'')) from chat_room;";
+    for (const auto& parts : sqlite.rows(sql)) {
+      if (parts.size() < 2 || parts[0].empty() || parts[1].empty()) {
+        continue;
+      }
+
+      auto& members = member_profiles_by_room_[parts[0]];
+      for (auto& member : parse_room_members_ext_buffer(parts[1])) {
+        if (!member.username.empty()) {
+          members.emplace(member.username, std::move(member));
+        }
+      }
+    }
+  }
+
+  std::map<std::int64_t, std::string> contact_by_id_;
+  std::map<std::int64_t, std::string> room_username_by_id_;
+  std::map<std::string, chat_contact_profile> contact_by_username_;
+  std::map<std::string, chat_room_profile> room_by_username_;
+  std::map<std::string, std::set<std::string>> member_usernames_by_room_;
+  std::map<std::string, std::map<std::string, chat_room_member_profile>> member_profiles_by_room_;
+};
+
+class avatar_index {
+public:
+  static avatar_index load(
+    const std::filesystem::path& db_path, const std::filesystem::path& output_dir) {
+    avatar_index index;
+    const sqlite_database sqlite(db_path);
+    index.load_avatars(sqlite, output_dir);
+    return index;
+  }
+
+  const chat_avatar_profile* avatar_by_username(std::string_view username) const {
+    const auto iter = avatar_by_username_.find(std::string(username));
+    return iter == avatar_by_username_.end() ? nullptr : &iter->second;
+  }
+
+private:
+  void load_avatars(const sqlite_database& sqlite, const std::filesystem::path& output_dir) {
+    const auto sql =
+      "select coalesce(username,''), coalesce(md5,''), hex(coalesce(image_buffer,'')), "
+      "coalesce(update_time,0) from head_image;";
+    for (const auto& parts : sqlite.rows(sql)) {
+      if (parts.size() < 4 || parts[0].empty() || parts[1].empty() || parts[2].empty()) {
+        continue;
+      }
+
+      const auto bytes = hex_bytes(parts[2]);
+      if (!bytes || bytes->empty()) {
+        continue;
+      }
+
+      chat_avatar_profile avatar{};
+      avatar.username = parts[0];
+      avatar.md5 = parts[1];
+      avatar.byte_size = bytes->size();
+      avatar.update_time = parse_or<std::int64_t>(parts[3], 0);
+      avatar.path = write_avatar_file(output_dir, avatar.md5, std::span<const std::byte>(*bytes));
+      avatar_by_username_[avatar.username] = std::move(avatar);
+    }
+  }
+
+  std::map<std::string, chat_avatar_profile> avatar_by_username_;
+};
+
+std::vector<chat_message> load_messages_from_table(const sqlite_database& sqlite,
+  const std::filesystem::path& db_path,
+  const std::map<std::int64_t, std::string>& names,
+  const std::map<std::string, std::string>& table_conversations,
+  std::string_view table,
+  std::string_view self_username,
+  int limit) {
+  const auto columns = load_columns(sqlite, table);
+  if (columns.empty()) {
+    return {};
+  }
+
+  const auto local_id_col =
+    first_column(columns, {"local_id", "localId", "LocalId", "msgId", "MsgId", "id", "Id"});
+  const auto server_id_col = first_column(columns,
+    {"server_id", "msgSvrId", "MsgSvrId", "MsgSvrID", "serverId", "ServerId", "svrId", "SvrId"});
+  const auto conversation_id_col = first_column(
+    columns, {"talkerId", "TalkerId", "chatId", "ChatId", "chat_id", "conversationId"});
+  const auto sender_id_col = first_column(
+    columns, {"real_sender_id", "senderId", "SenderId", "fromId", "FromId", "realSenderId"});
+  const auto is_outgoing_col =
+    first_column(columns, {"isSend", "IsSend", "isSender", "IsSender", "is_send"});
+  const auto create_time_col = first_column(
+    columns, {"create_time", "createTime", "CreateTime", "timestamp", "Timestamp", "time", "Time"});
+  const auto type_col = first_column(
+    columns, {"local_type", "type", "Type", "localType", "LocalType", "msgType", "MsgType"});
+  const auto subtype_col = first_column(
+    columns, {"subType", "SubType", "subtype", "appMsgType", "AppMsgType", "appmsgType"});
+  const auto conversation_col =
+    first_column(columns, {"strTalker", "StrTalker", "talker", "Talker", "userName", "UserName"});
+  const auto sender_col =
+    first_column(columns, {"strSender", "StrSender", "sender", "Sender", "fromUser", "FromUser"});
+  const auto content_col = first_column(columns,
+    {"message_content",
+      "strContent",
+      "StrContent",
+      "content",
+      "Content",
+      "msgContent",
+      "MsgContent",
+      "message"});
+  const auto bytes_extra_col = first_column(
+    columns, {"packed_info_data", "bytesExtra", "BytesExtra", "extra", "Extra", "msgExtra"});
+
+  const auto order_expr =
+    create_time_col ? quote_identifier(*create_time_col) + " desc" : "rowid desc";
+  const auto sql = std::format(
+    "select {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} from {} order by {} limit {};",
+    int_expr(local_id_col),
+    int_expr(server_id_col),
+    int_expr(conversation_id_col),
+    int_expr(sender_id_col),
+    int_expr(is_outgoing_col),
+    int_expr(create_time_col),
+    int_expr(type_col),
+    int_expr(subtype_col),
+    text_expr(conversation_col),
+    text_expr(sender_col),
+    hex_expr(content_col),
+    hex_expr(content_col),
+    hex_expr(bytes_extra_col),
+    quote_identifier(table),
+    order_expr,
+    limit);
+
+  std::vector<chat_message> messages;
+  for (const auto& parts : sqlite.rows(sql)) {
+    if (parts.size() < 13) {
+      continue;
+    }
+
+    chat_message_row row{};
+    row.source_database = db_path.filename().string();
+    row.source_table = std::string(table);
+    row.local_id = parse_or<std::int64_t>(parts[0], 0);
+    row.server_id = parse_or<std::int64_t>(parts[1], 0);
+    row.conversation_id = parse_or<std::int64_t>(parts[2], 0);
+    row.sender_id = parse_or<std::int64_t>(parts[3], 0);
+    row.is_outgoing = parse_or<int>(parts[4], 0) != 0;
+    row.create_time = parse_or<std::int64_t>(parts[5], 0);
+    row.local_type = parse_or<int>(parts[6], 0);
+    row.subtype = parse_or<int>(parts[7], 0);
+    row.conversation = resolve_name(names, row.conversation_id, parts[8]);
+    if (row.conversation.empty()) {
+      row.conversation = resolve_table_conversation(table_conversations, table);
+    }
+    row.sender = resolve_name(names, row.sender_id, parts[9]);
+    if (!self_username.empty() && row.sender == self_username) {
+      row.is_outgoing = true;
+    }
+    row.raw_content_hex = parts[11];
+    row.content = decode_message_content(row.raw_content_hex);
+    row.bytes_extra_hex = parts[12];
+    messages.push_back(normalize_chat_message(row));
+  }
+
+  return messages;
+}
+
+chat_message_enrichment enrich_message(
+  const chat_message& message, const contact_index* contacts, const avatar_index* avatars) {
+  auto enrichment = contacts ? contacts->enrich(message) : chat_message_enrichment{};
+  if (avatars) {
+    if (const auto* value = avatars->avatar_by_username(message.conversation)) {
+      enrichment.conversation_avatar = *value;
+    }
+    if (const auto* value = avatars->avatar_by_username(message.sender)) {
+      enrichment.sender_avatar = *value;
+    }
+  }
+  return enrichment;
+}
+
+} // namespace
+
+void export_chat_messages(
+  const message_export_options& options, const exported_chat_message_handler& handler) {
+  const sqlite_database sqlite(options.message_db_path);
+  const auto contacts = options.contacts_db_path.empty()
+                          ? std::optional<contact_index>{}
+                          : std::make_optional(contact_index::load(options.contacts_db_path));
+  const auto avatar_output_dir =
+    options.avatar_output_dir.empty()
+      ? std::filesystem::path(options.head_images_db_path.string() + ".avatars")
+      : options.avatar_output_dir;
+  const auto avatars =
+    options.head_images_db_path.empty()
+      ? std::optional<avatar_index>{}
+      : std::make_optional(avatar_index::load(options.head_images_db_path, avatar_output_dir));
+
+  const auto names = load_name_map(sqlite);
+  const auto table_conversations = build_table_conversation_map(names);
+  const auto tables = load_message_tables(sqlite);
+
+  for (const auto& table : tables) {
+    const auto messages = load_messages_from_table(sqlite,
+      options.message_db_path,
+      names,
+      table_conversations,
+      table,
+      options.self_username,
+      options.limit_per_table);
+    for (const auto& message : messages) {
+      if (options.group_only && !message.is_group) {
+        continue;
+      }
+      handler({message,
+        enrich_message(message, contacts ? &*contacts : nullptr, avatars ? &*avatars : nullptr)});
+    }
+  }
+}
+
+std::vector<exported_chat_message> export_chat_messages(const message_export_options& options) {
+  std::vector<exported_chat_message> exported;
+  export_chat_messages(
+    options, [&](exported_chat_message message) { exported.push_back(std::move(message)); });
+  return exported;
+}
+
+} // namespace ksana::core

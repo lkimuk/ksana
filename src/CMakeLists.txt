@@ -1,6 +1,8 @@
 file(GLOB_RECURSE SOURCE_FILES "${PROJECT_SOURCE_DIR}/src/*.cpp")
 
 find_package(OpenSSL REQUIRED)
+find_package(zstd CONFIG REQUIRED)
+find_package(SQLite3 REQUIRED)
 
 list(LENGTH SOURCE_FILES SRC_FILES_SIZE)
 message(STATUS "Found ${SRC_FILES_SIZE} source files")
@@ -27,10 +29,10 @@ target_include_directories(${PROJECT_NAME} PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
-target_link_libraries(${PROJECT_NAME} PUBLIC OpenSSL::Crypto)
+target_link_libraries(${PROJECT_NAME} PUBLIC OpenSSL::Crypto zstd::libzstd SQLite::SQLite3)
+target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
 
 # target_compile_options(arks PRIVATE)
-# target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_17)
 
 # ---------------------------------------------------------------------------------------
 # Install
@@ -75,5 +77,5 @@ write_basic_package_version_file(
 
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}-config-version.cmake"
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/${PROJECT_NAME}/cmake    
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/${PROJECT_NAME}/cmake
 )

@@ -275,6 +275,23 @@ bool ok = ksana::core::validate_key("message_0.db", candidates.front());
 ksana::core::decrypt_database("message_0.db", "message_0.db.sqlite", candidates.front());
 ```
 
+解密并离线合并旁路 WAL：
+
+```cpp
+auto wal = ksana::core::decrypt_database_with_wal(
+  "message_0.db", "message_0.db.sqlite", candidates.front());
+```
+
+`decrypt_database` 保持只解主库；`decrypt_database_with_wal` 会寻找同目录的
+`<db>-wal`，按 WAL commit frame 分组，把已提交 page 解密后回写到输出 sqlite。
+返回值包含：
+
+```text
+wal_found
+frames_applied
+transactions_applied
+```
+
 ## 测试工具
 
 示例工具：
@@ -303,7 +320,9 @@ examples/src/verify_dbs.cpp
 3. 扫描微信进程内存
 4. 验证候选 key
 5. 解密验证成功的 db
-6. 输出到 build/verify_output
+6. 如果存在 <db>-wal，尝试离线 checkpoint 到输出 sqlite
+7. WAL 合并后跑 PRAGMA quick_check；失败时自动回退为只解主库
+8. 输出到 build/verify_output
 ```
 
 ## 实测结果
@@ -347,6 +366,13 @@ biz_message_0.db.sqlite        ok
 media_0.db.sqlite              ok
 message_0.db.sqlite            ok
 message_resource.db.sqlite     ok
+```
+
+WAL 合并验证：
+
+```text
+message_0.db: wal frames 344, transactions 16, quick_check ok
+contact.db: wal merge failed quick_check, verify_dbs 自动回退为只解主库
 ```
 
 `message_fts.db.sqlite` 可以打开、列表、查询普通表数据，但 `PRAGMA integrity_check`
@@ -417,6 +443,7 @@ page 1 HMAC 验证
 SQLCipher 4 page 解密
 OpenSSL crypto backend
 真实微信 message 目录验证
+WAL 离线合并，带 quick_check 回退
 ```
 
 尚未实现：
@@ -424,9 +451,126 @@ OpenSSL crypto backend
 ```text
 Linux 进程内存读取
 macOS 进程内存读取
-WAL 合并
-消息表解析
 稳定去重后的批量解密 API
+```
+
+## 群聊消息导出
+
+新增轻量消息模型、库级导出 API 和示例导出工具：
+
+```text
+include/ksana/core/message.h
+include/ksana/core/message_exporter.h
+src/core/message.cpp
+src/core/message_exporter.cpp
+examples/src/export_messages.cpp
+```
+
+当前目标是先把解密后的 `message_*.db.sqlite` 群聊主链路跑通，并保留 raw 字段，避免未知类型丢数据。
+外部调用方可以直接使用 `ksana::core::export_chat_messages`，示例工具只负责 CLI 和 JSON Lines 输出。
+
+库级 API：
+
+```cpp
+ksana::core::message_export_options options;
+options.message_db_path = "message_0.db.sqlite";
+options.contacts_db_path = "contact.db.sqlite";
+options.head_images_db_path = "head_image.db.sqlite";
+options.avatar_output_dir = "avatars";
+options.self_username = "wxid_xxx";
+options.limit_per_table = 100;
+options.group_only = true;
+
+auto messages = ksana::core::export_chat_messages(options);
+```
+
+大批量导出可用流式接口，避免一次性保留所有消息：
+
+```cpp
+ksana::core::export_chat_messages(options, [](ksana::core::exported_chat_message message) {
+  // consume message
+});
+```
+
+用法：
+
+```powershell
+.\build_current\examples\Debug\export_messages.exe build\verify_output\message_0.db.sqlite 100 --group-only
+.\build_current\examples\Debug\export_messages.exe build\verify_output\message_0.db.sqlite 100 --group-only --contacts build\verify_output\contact.db.sqlite
+.\build_current\examples\Debug\export_messages.exe build\verify_output\message_0.db.sqlite 100 --group-only --contacts build\verify_output\contact.db.sqlite --self wxid_ebuffjjcrcmv21
+.\build_current\examples\Debug\export_messages.exe build\verify_output\message_0.db.sqlite 100 --group-only --contacts build\verify_output\contact.db.sqlite --head-images build\verify_output\head_image.db.sqlite --avatar-output build\verify_output\avatars --self wxid_ebuffjjcrcmv21
+```
+
+已支持：
+
+```text
+扫描 Msg_* 表
+通过 Name2Id.user_name 的 MD5 反推 Msg_<hash> 对应会话
+通过 Name2Id.rowid + real_sender_id 解析群聊发送者
+识别 @chatroom 群聊
+输出 JSON Lines
+文本消息去掉群聊 sender:\n 前缀
+28 B5 2F FD 开头的 WCDB/zstd 内容自动解压
+图片、视频、appmsg、位置、名片等 XML 内容可还原到 content
+图片、视频、appmsg、位置、名片 XML 可输出结构化对象
+appmsg 已覆盖 action、low/data URL、appid、source display、附件文件名/扩展名/md5/大小等常见字段
+位置已覆盖 from_label / map_type；名片已覆盖 antispam ticket / encrypt username / openim appid
+可选读取 contact.db.sqlite，补全群名、群成员资料、头像 URL 和成员归属校验
+解析 chat_room.ext_buffer 中的 protobuf 成员记录，补充 sender_room_member / sender_room_display_name
+可选读取 head_image.db.sqlite，导出本地头像文件并补充 conversation_local_avatar / sender_local_avatar
+可选 --self <username> 修正当前账号发送的群消息 is_outgoing
+所有消息保留 raw_content_hex / bytes_extra_hex
+基础类型分类：text / image / voice / video / emoticon / app / file / location / contact / system / unknown
+```
+
+真实 `message_0.db.sqlite` 验证结果：
+
+```text
+limit-per-table: 100
+group-only exported lines: 583
+app: 86
+contact: 12
+emoticon: 40
+image: 53
+location: 4
+system: 16
+text: 363
+video: 9
+empty content: 0
+image objects: 53
+video objects: 9
+app objects: 118
+location objects: 4
+contact objects: 12
+with --contacts:
+conversation_display_name: 583
+room objects: 583
+sender_display_name: 567
+sender_profile objects: 567
+sender_is_room_member: 567
+sender_is_room_member_true: 567
+with --contacts --self wxid_ebuffjjcrcmv21:
+outgoing: 70
+sender_room_member objects: 567
+sender_room_display_name: 60
+with --contacts --head-images --self wxid_ebuffjjcrcmv21:
+conversation_local_avatar objects: 583
+sender_local_avatar objects: 516
+avatar files written: 720
+structured field hits:
+app.action: 53
+app.app_id: 15
+app.file_extension: 11
+```
+
+当前边界：
+
+```text
+WAL 合并已接入 verify_dbs；quick_check 不通过的库会自动回退为只解主库
+结构化字段覆盖常见字段；未知 XML 字段仍通过 content/raw_content_hex 保留
+chat_room.ext_buffer 当前只解析已确认的成员 username 和群内显示名字段，未知 protobuf 字段保留后续确认
+头像本地缓存已支持 head_image.db 的 image_buffer；尚未关联 temp/head_image 中不在数据库内的临时文件
+is_outgoing 需要传入 --self <username> 才能在当前真实 schema 中稳定修正自身发送消息
 ```
 
 ## 图片解密
@@ -569,7 +713,7 @@ MessageResourceInfo.packed_info
 -> 调用图片解密模块输出图片
 ```
 
-示例工具会调用 `sqlite3.exe` 读取解密后的 `message_resource.db.sqlite`：
+示例工具直接链接 SQLite3 C API 读取解密后的 `message_resource.db.sqlite`：
 
 ```powershell
 .\build_current\examples\Debug\recover_images.exe "message_resource.db.sqlite" "C:\path\to\msg\attach" "output"
@@ -664,14 +808,14 @@ V2 key 自动获取：接口和扫描框架已实现，真实 key 命中尚未�
 当前可用构建目录：build_current
 旧 build 目录缓存了旧路径，直接 cmake --build build 可能报 CMakeCache 路径不一致
 OpenSSL root：D:\softwares\OpenSSL 3.5 LTS
-sqlite3.exe：D:\softwares\sqlite3\sqlite3.exe
+SQLite3 prefix：D:\tools\vcpkg\installed\x64-windows
 clang-format：C:\Program Files\LLVM\bin\clang-format.exe
 ```
 
 推荐命令：
 
 ```powershell
-cmake -S . -B build_current -DCMAKE_BUILD_TYPE=Debug -DOPENSSL_ROOT_DIR="D:\softwares\OpenSSL 3.5 LTS"
+cmake -S . -B build_current -DCMAKE_BUILD_TYPE=Debug -DOPENSSL_ROOT_DIR="D:\softwares\OpenSSL 3.5 LTS" -DCMAKE_PREFIX_PATH="D:\tools\vcpkg\installed\x64-windows"
 cmake --build build_current --config Debug
 & "C:\Program Files\LLVM\bin\clang-format.exe" -i <files>
 ```
@@ -894,7 +1038,7 @@ build\moment_output\<account>_sns.db.sqlite
 实现边界：
 
 ```text
-1. 当前不直接链接 SQLite，示例沿用项目现有方式调用 sqlite3.exe。
+1. 示例直接链接 SQLite3 C API，不再调用 sqlite3.exe。
 2. SnsTimeLine 字段名按常见候选自动探测，适配不同版本时可能还要继续补列名。
 3. rawXml 解析使用宽容规则，先提取可稳定识别的正文、媒体、点赞、评论和位置。
 4. 朋友圈媒体下载、ISAAC64 解密、LivePhoto 视频恢复尚未接入。

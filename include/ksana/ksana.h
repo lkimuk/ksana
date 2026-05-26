@@ -10,6 +10,8 @@
 #include <ksana/core/key.hpp>
 #include <ksana/core/key_finder.h>
 #include <ksana/core/key_validator.h>
+#include <ksana/core/message.h>
+#include <ksana/core/message_exporter.h>
 #include <ksana/core/moment.h>
 
 #endif // KSANA_KSANA_H
