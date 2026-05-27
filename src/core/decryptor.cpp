@@ -3,13 +3,18 @@
 
 #include "database.h"
 
+#include <sqlite3.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -61,6 +66,9 @@ private:
   static void write_page(std::ofstream& output, const page_bytes& page) {
     output.write(
       reinterpret_cast<const char*>(page.data()), static_cast<std::streamsize>(page.size()));
+    if (!output) {
+      throw std::runtime_error("failed to write decrypted database page");
+    }
   }
 
   std::filesystem::path encrypted_path_;
@@ -72,6 +80,13 @@ std::uint32_t read_be_u32(const std::byte* bytes) {
   return (std::to_integer<std::uint32_t>(bytes[0]) << 24) |
          (std::to_integer<std::uint32_t>(bytes[1]) << 16) |
          (std::to_integer<std::uint32_t>(bytes[2]) << 8) | std::to_integer<std::uint32_t>(bytes[3]);
+}
+
+std::uint32_t read_le_u32(const std::byte* bytes) {
+  return std::to_integer<std::uint32_t>(bytes[0]) |
+         (std::to_integer<std::uint32_t>(bytes[1]) << 8) |
+         (std::to_integer<std::uint32_t>(bytes[2]) << 16) |
+         (std::to_integer<std::uint32_t>(bytes[3]) << 24);
 }
 
 class wal_checkpoint_merger {
@@ -96,8 +111,11 @@ public:
       throw std::runtime_error("failed to open database wal");
     }
 
-    const auto header = read_header(wal);
-    validate_header(header);
+    const auto header = parse_header(read_exact_header(wal));
+    if (!header.valid) {
+      result.wal_skipped = true;
+      return result;
+    }
 
     std::fstream output(output_db_path_, std::ios::binary | std::ios::in | std::ios::out);
     if (!output) {
@@ -105,7 +123,13 @@ public:
     }
 
     std::vector<wal_frame> pending;
-    while (auto frame = read_frame(wal)) {
+    auto checksum = header.checksum;
+    while (auto frame = read_frame(wal, header, checksum)) {
+      if (!frame->valid) {
+        result.wal_skipped = true;
+        break;
+      }
+
       pending.push_back(std::move(*frame));
       if (pending.back().database_page_count_after_commit == 0) {
         continue;
@@ -114,6 +138,7 @@ public:
       apply_transaction(output, pending, pending.back().database_page_count_after_commit);
       result.frames_applied += pending.size();
       ++result.transactions_applied;
+      result.wal_applied = true;
       pending.clear();
     }
 
@@ -121,13 +146,27 @@ public:
   }
 
 private:
+  struct wal_checksum {
+    std::uint32_t first = 0;
+    std::uint32_t second = 0;
+  };
+
+  struct wal_header {
+    bool valid = false;
+    bool checksum_little_endian = false;
+    std::uint32_t salt_first = 0;
+    std::uint32_t salt_second = 0;
+    wal_checksum checksum{};
+  };
+
   struct wal_frame {
+    bool valid = false;
     std::uint32_t page_number = 0;
     std::uint32_t database_page_count_after_commit = 0;
     page_bytes page{};
   };
 
-  static std::array<std::byte, 32> read_header(std::ifstream& wal) {
+  static std::array<std::byte, 32> read_exact_header(std::ifstream& wal) {
     std::array<std::byte, 32> header{};
     wal.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()));
     if (wal.gcount() != static_cast<std::streamsize>(header.size())) {
@@ -136,19 +175,78 @@ private:
     return header;
   }
 
-  static void validate_header(const std::array<std::byte, 32>& header) {
+  static std::uint32_t read_checksum_u32(const std::byte* bytes, bool little_endian) {
+    return little_endian ? read_le_u32(bytes) : read_be_u32(bytes);
+  }
+
+  static wal_checksum checksum_bytes(
+    std::span<const std::byte> bytes, bool little_endian, wal_checksum checksum = {}) {
+    for (std::size_t offset = 0; offset + 8 <= bytes.size(); offset += 8) {
+      const auto first = read_checksum_u32(bytes.data() + offset, little_endian);
+      const auto second = read_checksum_u32(bytes.data() + offset + 4, little_endian);
+      checksum.first += first + checksum.second;
+      checksum.second += second + checksum.first;
+    }
+    return checksum;
+  }
+
+  static wal_header parse_header(const std::array<std::byte, 32>& header) {
     const auto magic = read_be_u32(header.data());
     if (magic != 0x377f0682 && magic != 0x377f0683) {
-      throw std::runtime_error("unsupported database wal magic");
+      return {};
     }
 
     const auto page_size = read_be_u32(header.data() + 8);
     if (page_size != database_page_size) {
-      throw std::runtime_error("unsupported database wal page size");
+      return {};
     }
+
+    wal_header parsed{};
+    parsed.checksum_little_endian = magic == 0x377f0683;
+    parsed.salt_first = read_be_u32(header.data() + 16);
+    parsed.salt_second = read_be_u32(header.data() + 20);
+    parsed.checksum = checksum_bytes(
+      std::span<const std::byte>(header.data(), 24), parsed.checksum_little_endian);
+    parsed.valid =
+      parsed.checksum.first == read_checksum_u32(header.data() + 24, parsed.checksum_little_endian) &&
+      parsed.checksum.second == read_checksum_u32(header.data() + 28, parsed.checksum_little_endian);
+    return parsed;
   }
 
-  static std::optional<wal_frame> read_frame(std::ifstream& wal) {
+  static bool salts_match(
+    const std::array<std::byte, 24>& frame_header, const wal_header& header) {
+    return read_be_u32(frame_header.data() + 8) == header.salt_first &&
+           read_be_u32(frame_header.data() + 12) == header.salt_second;
+  }
+
+  static bool checksum_matches(const std::array<std::byte, 24>& frame_header,
+    const page_bytes& page,
+    const wal_header& header,
+    wal_checksum checksum) {
+    checksum = checksum_bytes(
+      std::span<const std::byte>(frame_header.data(), 8), header.checksum_little_endian, checksum);
+    checksum =
+      checksum_bytes(std::span<const std::byte>(page.data(), page.size()),
+        header.checksum_little_endian,
+        checksum);
+    return checksum.first ==
+             read_checksum_u32(frame_header.data() + 16, header.checksum_little_endian) &&
+           checksum.second ==
+             read_checksum_u32(frame_header.data() + 20, header.checksum_little_endian);
+  }
+
+  static wal_checksum next_checksum(const std::array<std::byte, 24>& frame_header,
+    const page_bytes& page,
+    const wal_header& header,
+    wal_checksum checksum) {
+    checksum = checksum_bytes(
+      std::span<const std::byte>(frame_header.data(), 8), header.checksum_little_endian, checksum);
+    return checksum_bytes(
+      std::span<const std::byte>(page.data(), page.size()), header.checksum_little_endian, checksum);
+  }
+
+  static std::optional<wal_frame> read_frame(
+    std::ifstream& wal, const wal_header& header, wal_checksum& checksum) {
     std::array<std::byte, 24> frame_header{};
     wal.read(reinterpret_cast<char*>(frame_header.data()),
       static_cast<std::streamsize>(frame_header.size()));
@@ -157,22 +255,29 @@ private:
       return std::nullopt;
     }
     if (header_bytes != static_cast<std::streamsize>(frame_header.size())) {
-      throw std::runtime_error("truncated database wal frame header");
+      return wal_frame{};
     }
 
     wal_frame frame{};
     frame.page_number = read_be_u32(frame_header.data());
     frame.database_page_count_after_commit = read_be_u32(frame_header.data() + 4);
     if (frame.page_number == 0) {
-      throw std::runtime_error("invalid database wal frame page number");
+      return frame;
     }
 
     wal.read(
       reinterpret_cast<char*>(frame.page.data()), static_cast<std::streamsize>(frame.page.size()));
     if (wal.gcount() != static_cast<std::streamsize>(frame.page.size())) {
-      throw std::runtime_error("truncated database wal frame page");
+      return frame;
     }
 
+    if (!salts_match(frame_header, header) ||
+        !checksum_matches(frame_header, frame.page, header, checksum)) {
+      return frame;
+    }
+
+    checksum = next_checksum(frame_header, frame.page, header, checksum);
+    frame.valid = true;
     return frame;
   }
 
@@ -203,6 +308,62 @@ private:
   const key_type& enc_key_;
 };
 
+class sqlite_database_checker {
+public:
+  explicit sqlite_database_checker(const std::filesystem::path& db_path) {
+    sqlite3* handle = nullptr;
+    if (sqlite3_open_v2(db_path.string().c_str(), &handle, SQLITE_OPEN_READONLY, nullptr) !=
+        SQLITE_OK) {
+      if (handle != nullptr) {
+        sqlite3_close(handle);
+      }
+      return;
+    }
+    db_.reset(handle);
+  }
+
+  bool quick_check_ok() const {
+    if (!db_) {
+      return false;
+    }
+
+    sqlite3_stmt* statement = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), "pragma quick_check;", -1, &statement, nullptr) !=
+        SQLITE_OK) {
+      return false;
+    }
+    statement_handle statement_owner(statement);
+
+    const int step = sqlite3_step(statement_owner.get());
+    if (step != SQLITE_ROW || sqlite3_column_count(statement_owner.get()) < 1) {
+      return false;
+    }
+
+    const auto* text = sqlite3_column_text(statement_owner.get(), 0);
+    const auto size = sqlite3_column_bytes(statement_owner.get(), 0);
+    return text != nullptr &&
+           std::string(reinterpret_cast<const char*>(text), static_cast<std::size_t>(size)) == "ok";
+  }
+
+private:
+  struct database_deleter {
+    void operator()(sqlite3* db) const noexcept { sqlite3_close(db); }
+  };
+
+  struct statement_deleter {
+    void operator()(sqlite3_stmt* statement) const noexcept { sqlite3_finalize(statement); }
+  };
+
+  using database_handle = std::unique_ptr<sqlite3, database_deleter>;
+  using statement_handle = std::unique_ptr<sqlite3_stmt, statement_deleter>;
+
+  database_handle db_;
+};
+
+bool sqlite_quick_check_ok(const std::filesystem::path& db_path) {
+  return sqlite_database_checker(db_path).quick_check_ok();
+}
+
 } // namespace
 
 void decrypt_database(const std::filesystem::path& encrypted_db_path,
@@ -221,7 +382,15 @@ database_wal_merge_result decrypt_database_with_wal(const std::filesystem::path&
   const std::filesystem::path& output_db_path,
   const key_type& enc_key) {
   decrypt_database(encrypted_db_path, output_db_path, enc_key);
-  return wal_checkpoint_merger(encrypted_db_path, output_db_path, enc_key).run();
+  auto result = wal_checkpoint_merger(encrypted_db_path, output_db_path, enc_key).run();
+  if (result.wal_applied && !sqlite_quick_check_ok(output_db_path)) {
+    decrypt_database(encrypted_db_path, output_db_path, enc_key);
+    result.wal_applied = false;
+    result.wal_rolled_back = true;
+    result.frames_applied = 0;
+    result.transactions_applied = 0;
+  }
+  return result;
 }
 
 database_wal_merge_result decrypt_database_with_wal(const std::filesystem::path& encrypted_db_path,

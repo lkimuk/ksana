@@ -2,6 +2,7 @@
 
 #include "example_support.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -176,6 +177,8 @@ void write_video_json(std::ostream& output, const ksana::core::chat_message_vide
 
 void write_app_json(std::ostream& output, const ksana::core::chat_message_app& app) {
   output << '{';
+  write_json_string(output, "kind", ksana::core::chat_message_app_kind_name(app.kind));
+  output << ',';
   write_json_number(output, "type", app.type);
   output << ',';
   write_json_number(output, "sdk_version", app.sdk_version);
@@ -223,6 +226,28 @@ void write_app_json(std::ostream& output, const ksana::core::chat_message_app& a
   write_json_string(output, "file_aes_key", app.file_aes_key);
   output << ',';
   write_json_number(output, "file_size", app.file_size);
+  output << ',';
+  write_json_string(output, "webview_share_url_original", app.webview_share_url_original);
+  output << ',';
+  write_json_string(output, "webview_share_url_open", app.webview_share_url_open);
+  output << ',';
+  write_json_string(output, "mini_program_username", app.mini_program_username);
+  output << ',';
+  write_json_string(output, "mini_program_app_id", app.mini_program_app_id);
+  output << ',';
+  write_json_string(output, "mini_program_page_path", app.mini_program_page_path);
+  output << ',';
+  write_json_number(output, "mini_program_service_type", app.mini_program_service_type);
+  output << ',';
+  write_json_string(output, "pat_from_username", app.pat_from_username);
+  output << ',';
+  write_json_string(output, "pat_chat_username", app.pat_chat_username);
+  output << ',';
+  write_json_string(output, "pat_patted_username", app.pat_patted_username);
+  output << ',';
+  write_json_string(output, "pat_suffix", app.pat_suffix);
+  output << ',';
+  write_json_string(output, "pat_template", app.pat_template);
   output << '}';
 }
 
@@ -287,6 +312,39 @@ void write_contact_json(std::ostream& output, const ksana::core::chat_message_co
   write_json_string(output, "openim_appid", contact.openim_appid);
   output << ',';
   write_json_number(output, "sex", contact.sex);
+  output << '}';
+}
+
+void write_reference_json(
+  std::ostream& output, const ksana::core::chat_message_reference& reference) {
+  output << '{';
+  write_json_string(output, "source_display_name", reference.source_display_name);
+  output << ',';
+  write_json_string(output, "source_username", reference.source_username);
+  output << ',';
+  write_json_string(output, "source_content", reference.source_content);
+  output << ',';
+  write_json_string(output, "source_create_time", reference.source_create_time);
+  output << ',';
+  write_json_string(output, "source_server_id", reference.source_server_id);
+  output << ',';
+  write_json_number(output, "source_type", reference.source_type);
+  output << '}';
+}
+
+void write_system_json(std::ostream& output, const ksana::core::chat_message_system& system) {
+  output << '{';
+  write_json_string(output, "type", system.type);
+  output << ',';
+  write_json_string(output, "title", system.title);
+  output << ',';
+  write_json_string(output, "description", system.description);
+  output << ',';
+  write_json_string(output, "revoke_session", system.revoke_session);
+  output << ',';
+  write_json_string(output, "revoke_message_id", system.revoke_message_id);
+  output << ',';
+  write_json_string(output, "revoke_replace_message", system.revoke_replace_message);
   output << '}';
 }
 
@@ -397,6 +455,14 @@ void write_message_json(std::ostream& output, const ksana::core::exported_chat_m
     output << ",\"contact\":";
     write_contact_json(output, *message.contact);
   }
+  if (message.reference) {
+    output << ",\"reference\":";
+    write_reference_json(output, *message.reference);
+  }
+  if (message.system) {
+    output << ",\"system\":";
+    write_system_json(output, *message.system);
+  }
   output << "}\n";
 }
 
@@ -462,12 +528,13 @@ int main(int argc, char** argv) {
   }
 
   try {
-    const auto messages = ksana::core::export_chat_messages(*options);
-    for (const auto& message : messages) {
+    std::size_t exported = 0;
+    ksana::core::export_chat_messages(*options, [&](ksana::core::exported_chat_message message) {
       write_message_json(std::cout, message);
-    }
+      ++exported;
+    });
 
-    if (messages.empty()) {
+    if (exported == 0) {
       std::cerr << "no messages exported; check schema or try without --group-only\n";
       return 1;
     }

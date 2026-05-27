@@ -283,11 +283,16 @@ auto wal = ksana::core::decrypt_database_with_wal(
 ```
 
 `decrypt_database` 保持只解主库；`decrypt_database_with_wal` 会寻找同目录的
-`<db>-wal`，按 WAL commit frame 分组，把已提交 page 解密后回写到输出 sqlite。
+`<db>-wal`，校验 WAL header checksum、frame salt 和 rolling checksum 后，按
+commit frame 分组把已提交 page 解密后回写到输出 sqlite。校验失败时会跳过 WAL，
+合并后 `PRAGMA quick_check` 失败时会自动回退为只解主库。
 返回值包含：
 
 ```text
 wal_found
+wal_applied
+wal_skipped
+wal_rolled_back
 frames_applied
 transactions_applied
 ```
@@ -321,8 +326,9 @@ examples/src/verify_dbs.cpp
 4. 验证候选 key
 5. 解密验证成功的 db
 6. 如果存在 <db>-wal，尝试离线 checkpoint 到输出 sqlite
-7. WAL 合并后跑 PRAGMA quick_check；失败时自动回退为只解主库
-8. 输出到 build/verify_output
+7. 校验 WAL salt/checksum，通过后才合并 committed frames
+8. WAL 合并后跑 PRAGMA quick_check；失败时自动回退为只解主库
+9. 输出到 build/verify_output
 ```
 
 ## 实测结果
@@ -443,7 +449,7 @@ page 1 HMAC 验证
 SQLCipher 4 page 解密
 OpenSSL crypto backend
 真实微信 message 目录验证
-WAL 离线合并，带 quick_check 回退
+WAL 离线合并，带 salt/checksum 校验和 quick_check 回退
 ```
 
 尚未实现：
@@ -512,8 +518,12 @@ ksana::core::export_chat_messages(options, [](ksana::core::exported_chat_message
 文本消息去掉群聊 sender:\n 前缀
 28 B5 2F FD 开头的 WCDB/zstd 内容自动解压
 图片、视频、appmsg、位置、名片等 XML 内容可还原到 content
-图片、视频、appmsg、位置、名片 XML 可输出结构化对象
-appmsg 已覆盖 action、low/data URL、appid、source display、附件文件名/扩展名/md5/大小等常见字段
+图片、视频、appmsg、位置、名片、引用、系统消息 XML 可输出结构化对象
+appmsg 已覆盖子类型分类、action、low/data URL、appid、source display、附件文件名/扩展名/md5/大小等常见字段
+appmsg 子类型可识别 link / file / sticker / record / note / mini_program / reference / pat / unknown
+网页分享已覆盖 webview share original/open URL；小程序已覆盖 username/appid/pagepath/service type；拍一拍已覆盖双方 username、suffix 和 template
+引用消息已覆盖来源用户名、显示名、原文、原消息类型、svrid 和 create time
+系统消息已覆盖 sysmsg type、title/des，以及撤回消息 session/msgid/replacemsg
 位置已覆盖 from_label / map_type；名片已覆盖 antispam ticket / encrypt username / openim appid
 可选读取 contact.db.sqlite，补全群名、群成员资料、头像 URL 和成员归属校验
 解析 chat_room.ext_buffer 中的 protobuf 成员记录，补充 sender_room_member / sender_room_display_name
@@ -540,8 +550,17 @@ empty content: 0
 image objects: 53
 video objects: 9
 app objects: 118
+app kind link: 75
+app kind reference: 26
+app kind file: 10
+app kind note: 6
+app kind mini_program: 1
+app kind record: 1
+app kind sticker: 1
 location objects: 4
 contact objects: 12
+reference objects: 26
+system objects: 5
 with --contacts:
 conversation_display_name: 583
 room objects: 583
@@ -566,7 +585,7 @@ app.file_extension: 11
 当前边界：
 
 ```text
-WAL 合并已接入 verify_dbs；quick_check 不通过的库会自动回退为只解主库
+WAL 合并已接入 verify_dbs；salt/checksum 校验失败会跳过 WAL，quick_check 不通过会自动回退为只解主库
 结构化字段覆盖常见字段；未知 XML 字段仍通过 content/raw_content_hex 保留
 chat_room.ext_buffer 当前只解析已确认的成员 username 和群内显示名字段，未知 protobuf 字段保留后续确认
 头像本地缓存已支持 head_image.db 的 image_buffer；尚未关联 temp/head_image 中不在数据库内的临时文件

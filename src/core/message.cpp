@@ -79,7 +79,7 @@ std::string attr_value(std::string_view text, std::string_view name) {
 
 std::string tag_value(std::string_view xml, std::string_view name) {
   const std::regex pattern(
-    "<" + std::string(name) + R"(\b[^>]*>([\s\S]*?)</)" + std::string(name) + ">",
+    "<" + std::string(name) + R"(\b(?![^>]*\/\s*>)[^>]*>([\s\S]*?)</)" + std::string(name) + ">",
     std::regex::icase);
   return regex_first(xml, pattern);
 }
@@ -91,9 +91,14 @@ std::string tag_attrs(std::string_view xml, std::string_view name) {
 
 std::string tag_block(std::string_view xml, std::string_view name) {
   const std::regex pattern(
-    "<" + std::string(name) + R"(\b[^>]*>([\s\S]*?)</)" + std::string(name) + ">",
+    "<" + std::string(name) + R"(\b(?![^>]*\/\s*>)[^>]*>([\s\S]*?)</)" + std::string(name) + ">",
     std::regex::icase);
   return regex_first(xml, pattern);
+}
+
+bool has_tag(std::string_view xml, std::string_view name) {
+  const std::regex pattern("<" + std::string(name) + R"(\b)", std::regex::icase);
+  return std::regex_search(xml.data(), xml.data() + xml.size(), pattern);
 }
 
 template<typename Number>
@@ -122,6 +127,30 @@ std::int64_t parse_i64_or(std::string_view text, std::int64_t fallback = 0) {
 }
 
 std::optional<double> parse_double(std::string_view text) { return parse_number<double>(text); }
+
+chat_message_app_kind classify_app_message(int type) {
+  switch (type) {
+  case 5:
+    return chat_message_app_kind::link;
+  case 6:
+    return chat_message_app_kind::file;
+  case 8:
+    return chat_message_app_kind::sticker;
+  case 19:
+    return chat_message_app_kind::record;
+  case 24:
+    return chat_message_app_kind::note;
+  case 33:
+  case 36:
+    return chat_message_app_kind::mini_program;
+  case 57:
+    return chat_message_app_kind::reference;
+  case 62:
+    return chat_message_app_kind::pat;
+  default:
+    return chat_message_app_kind::unknown;
+  }
+}
 
 std::optional<chat_message_image> parse_image(std::string_view content) {
   const auto attrs = tag_attrs(content, "img");
@@ -172,6 +201,7 @@ std::optional<chat_message_app> parse_app(std::string_view content) {
 
   chat_message_app app{};
   app.type = parse_int_or(tag_value(app_xml, "type"));
+  app.kind = classify_app_message(app.type);
   app.sdk_version = parse_int_or(tag_value(app_xml, "sdkver"));
   app.title = tag_value(app_xml, "title");
   app.description = tag_value(app_xml, "des");
@@ -197,6 +227,23 @@ std::optional<chat_message_app> parse_app(std::string_view content) {
   app.file_uploading_url = tag_value(attach_xml, "fileuploadurl");
   app.file_aes_key = tag_value(attach_xml, "aeskey");
   app.file_size = parse_i64_or(tag_value(attach_xml, "totallen"));
+
+  const auto webview_xml = tag_block(app_xml, "webviewshared");
+  app.webview_share_url_original = tag_value(webview_xml, "shareUrlOriginal");
+  app.webview_share_url_open = tag_value(webview_xml, "shareUrlOpen");
+
+  const auto weapp_xml = tag_block(app_xml, "weappinfo");
+  app.mini_program_username = tag_value(weapp_xml, "username");
+  app.mini_program_app_id = tag_value(weapp_xml, "appid");
+  app.mini_program_page_path = tag_value(weapp_xml, "pagepath");
+  app.mini_program_service_type = parse_int_or(tag_value(weapp_xml, "appservicetype"));
+
+  const auto pat_xml = tag_block(app_xml, "patinfo");
+  app.pat_from_username = tag_value(pat_xml, "fromusername");
+  app.pat_chat_username = tag_value(pat_xml, "chatusername");
+  app.pat_patted_username = tag_value(pat_xml, "pattedusername");
+  app.pat_suffix = tag_value(pat_xml, "patsuffix");
+  app.pat_template = tag_value(pat_xml, "template");
   return app;
 }
 
@@ -243,12 +290,52 @@ std::optional<chat_message_contact> parse_contact(std::string_view content) {
   return contact;
 }
 
+std::optional<chat_message_reference> parse_reference(std::string_view content) {
+  const auto refer_xml = tag_block(content, "refermsg");
+  if (refer_xml.empty()) {
+    return std::nullopt;
+  }
+
+  chat_message_reference reference{};
+  reference.source_display_name = tag_value(refer_xml, "displayname");
+  reference.source_username = tag_value(refer_xml, "fromusr");
+  reference.source_content = tag_value(refer_xml, "content");
+  reference.source_create_time = tag_value(refer_xml, "createtime");
+  reference.source_server_id = tag_value(refer_xml, "svrid");
+  reference.source_type = parse_int_or(tag_value(refer_xml, "type"));
+  return reference;
+}
+
+std::optional<chat_message_system> parse_system(std::string_view content) {
+  if (!has_tag(content, "sysmsg")) {
+    return std::nullopt;
+  }
+
+  const auto attrs = tag_attrs(content, "sysmsg");
+  const auto revoke_xml = tag_block(content, "revokemsg");
+  const auto pat_xml = tag_block(content, "pat");
+
+  chat_message_system system{};
+  system.type = attr_value(attrs, "type");
+  system.title = tag_value(content, "title");
+  system.description = tag_value(content, "des");
+  system.revoke_session = tag_value(revoke_xml, "session");
+  system.revoke_message_id = tag_value(revoke_xml, "msgid");
+  system.revoke_replace_message = tag_value(revoke_xml, "replacemsg");
+  if (system.title.empty()) {
+    system.title = tag_value(pat_xml, "template");
+  }
+  return system;
+}
+
 void parse_structured_content(chat_message& message) {
   message.image = parse_image(message.content);
   message.video = parse_video(message.content);
   message.app = parse_app(message.content);
   message.location = parse_location(message.content);
   message.contact = parse_contact(message.content);
+  message.reference = parse_reference(message.content);
+  message.system = parse_system(message.content);
 }
 
 void remove_group_sender_prefix(chat_message& message) {
@@ -387,6 +474,30 @@ std::string_view chat_message_kind_name(chat_message_kind kind) {
   case chat_message_kind::system:
     return "system";
   case chat_message_kind::unknown:
+  default:
+    return "unknown";
+  }
+}
+
+std::string_view chat_message_app_kind_name(chat_message_app_kind kind) {
+  switch (kind) {
+  case chat_message_app_kind::link:
+    return "link";
+  case chat_message_app_kind::file:
+    return "file";
+  case chat_message_app_kind::sticker:
+    return "sticker";
+  case chat_message_app_kind::record:
+    return "record";
+  case chat_message_app_kind::note:
+    return "note";
+  case chat_message_app_kind::mini_program:
+    return "mini_program";
+  case chat_message_app_kind::reference:
+    return "reference";
+  case chat_message_app_kind::pat:
+    return "pat";
+  case chat_message_app_kind::unknown:
   default:
     return "unknown";
   }

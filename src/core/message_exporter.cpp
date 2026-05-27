@@ -117,6 +117,12 @@ public:
     return statement.rows();
   }
 
+  template<typename Handler>
+  void for_each_row(const std::string& sql, Handler&& handler) const {
+    sqlite_statement statement(*db_, sql);
+    statement.for_each_row(std::forward<Handler>(handler));
+  }
+
 private:
   struct database_deleter {
     void operator()(sqlite3* db) const noexcept { sqlite3_close(db); }
@@ -136,10 +142,16 @@ private:
 
     std::vector<std::vector<std::string>> rows() {
       std::vector<std::vector<std::string>> result;
+      for_each_row([&](std::vector<std::string> row) { result.push_back(std::move(row)); });
+      return result;
+    }
+
+    template<typename Handler>
+    void for_each_row(Handler&& handler) {
       while (true) {
         const int step = sqlite3_step(statement_.get());
         if (step == SQLITE_DONE) {
-          return result;
+          return;
         }
         if (step != SQLITE_ROW) {
           throw std::runtime_error(sqlite3_errmsg(&db_));
@@ -151,7 +163,7 @@ private:
         for (int column = 0; column < column_count; ++column) {
           row.push_back(column_text(column));
         }
-        result.push_back(std::move(row));
+        handler(std::move(row));
       }
     }
 
@@ -372,6 +384,72 @@ std::optional<std::string> first_column(
   }
   return std::nullopt;
 }
+
+struct message_table_columns {
+  std::optional<std::string> local_id;
+  std::optional<std::string> server_id;
+  std::optional<std::string> conversation_id;
+  std::optional<std::string> sender_id;
+  std::optional<std::string> is_outgoing;
+  std::optional<std::string> create_time;
+  std::optional<std::string> type;
+  std::optional<std::string> subtype;
+  std::optional<std::string> conversation;
+  std::optional<std::string> sender;
+  std::optional<std::string> content;
+  std::optional<std::string> bytes_extra;
+};
+
+message_table_columns detect_message_table_columns(const std::set<std::string>& columns) {
+  return {
+    .local_id =
+      first_column(columns, {"local_id", "localId", "LocalId", "msgId", "MsgId", "id", "Id"}),
+    .server_id = first_column(columns,
+      {"server_id", "msgSvrId", "MsgSvrId", "MsgSvrID", "serverId", "ServerId", "svrId", "SvrId"}),
+    .conversation_id = first_column(
+      columns, {"talkerId", "TalkerId", "chatId", "ChatId", "chat_id", "conversationId"}),
+    .sender_id = first_column(
+      columns, {"real_sender_id", "senderId", "SenderId", "fromId", "FromId", "realSenderId"}),
+    .is_outgoing = first_column(columns, {"isSend", "IsSend", "isSender", "IsSender", "is_send"}),
+    .create_time = first_column(columns,
+      {"create_time", "createTime", "CreateTime", "timestamp", "Timestamp", "time", "Time"}),
+    .type = first_column(
+      columns, {"local_type", "type", "Type", "localType", "LocalType", "msgType", "MsgType"}),
+    .subtype = first_column(
+      columns, {"subType", "SubType", "subtype", "appMsgType", "AppMsgType", "appmsgType"}),
+    .conversation =
+      first_column(columns, {"strTalker", "StrTalker", "talker", "Talker", "userName", "UserName"}),
+    .sender =
+      first_column(columns, {"strSender", "StrSender", "sender", "Sender", "fromUser", "FromUser"}),
+    .content = first_column(columns,
+      {"message_content",
+        "strContent",
+        "StrContent",
+        "content",
+        "Content",
+        "msgContent",
+        "MsgContent",
+        "message"}),
+    .bytes_extra = first_column(
+      columns, {"packed_info_data", "bytesExtra", "BytesExtra", "extra", "Extra", "msgExtra"}),
+  };
+}
+
+struct selected_message_row {
+  static constexpr std::size_t column_count = 12;
+  static constexpr std::size_t local_id = 0;
+  static constexpr std::size_t server_id = 1;
+  static constexpr std::size_t conversation_id = 2;
+  static constexpr std::size_t sender_id = 3;
+  static constexpr std::size_t is_outgoing = 4;
+  static constexpr std::size_t create_time = 5;
+  static constexpr std::size_t type = 6;
+  static constexpr std::size_t subtype = 7;
+  static constexpr std::size_t conversation = 8;
+  static constexpr std::size_t sender = 9;
+  static constexpr std::size_t content_hex = 10;
+  static constexpr std::size_t bytes_extra_hex = 11;
+};
 
 std::string int_expr(const std::optional<std::string>& column) {
   return column ? "coalesce(" + quote_identifier(*column) + ", 0)" : "0";
@@ -771,103 +849,73 @@ private:
   std::map<std::string, chat_avatar_profile> avatar_by_username_;
 };
 
-std::vector<chat_message> load_messages_from_table(const sqlite_database& sqlite,
+template<typename Handler>
+void load_messages_from_table(const sqlite_database& sqlite,
   const std::filesystem::path& db_path,
   const std::map<std::int64_t, std::string>& names,
   const std::map<std::string, std::string>& table_conversations,
   std::string_view table,
   std::string_view self_username,
-  int limit) {
+  int limit,
+  Handler&& handler) {
   const auto columns = load_columns(sqlite, table);
   if (columns.empty()) {
-    return {};
+    return;
   }
 
-  const auto local_id_col =
-    first_column(columns, {"local_id", "localId", "LocalId", "msgId", "MsgId", "id", "Id"});
-  const auto server_id_col = first_column(columns,
-    {"server_id", "msgSvrId", "MsgSvrId", "MsgSvrID", "serverId", "ServerId", "svrId", "SvrId"});
-  const auto conversation_id_col = first_column(
-    columns, {"talkerId", "TalkerId", "chatId", "ChatId", "chat_id", "conversationId"});
-  const auto sender_id_col = first_column(
-    columns, {"real_sender_id", "senderId", "SenderId", "fromId", "FromId", "realSenderId"});
-  const auto is_outgoing_col =
-    first_column(columns, {"isSend", "IsSend", "isSender", "IsSender", "is_send"});
-  const auto create_time_col = first_column(
-    columns, {"create_time", "createTime", "CreateTime", "timestamp", "Timestamp", "time", "Time"});
-  const auto type_col = first_column(
-    columns, {"local_type", "type", "Type", "localType", "LocalType", "msgType", "MsgType"});
-  const auto subtype_col = first_column(
-    columns, {"subType", "SubType", "subtype", "appMsgType", "AppMsgType", "appmsgType"});
-  const auto conversation_col =
-    first_column(columns, {"strTalker", "StrTalker", "talker", "Talker", "userName", "UserName"});
-  const auto sender_col =
-    first_column(columns, {"strSender", "StrSender", "sender", "Sender", "fromUser", "FromUser"});
-  const auto content_col = first_column(columns,
-    {"message_content",
-      "strContent",
-      "StrContent",
-      "content",
-      "Content",
-      "msgContent",
-      "MsgContent",
-      "message"});
-  const auto bytes_extra_col = first_column(
-    columns, {"packed_info_data", "bytesExtra", "BytesExtra", "extra", "Extra", "msgExtra"});
-
-  const auto order_expr =
-    create_time_col ? quote_identifier(*create_time_col) + " desc" : "rowid desc";
+  const auto table_columns = detect_message_table_columns(columns);
+  const auto order_expr = table_columns.create_time
+                            ? quote_identifier(*table_columns.create_time) + " desc"
+                            : "rowid desc";
   const auto sql = std::format(
-    "select {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} from {} order by {} limit {};",
-    int_expr(local_id_col),
-    int_expr(server_id_col),
-    int_expr(conversation_id_col),
-    int_expr(sender_id_col),
-    int_expr(is_outgoing_col),
-    int_expr(create_time_col),
-    int_expr(type_col),
-    int_expr(subtype_col),
-    text_expr(conversation_col),
-    text_expr(sender_col),
-    hex_expr(content_col),
-    hex_expr(content_col),
-    hex_expr(bytes_extra_col),
+    "select {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} from {} order by {} limit {};",
+    int_expr(table_columns.local_id),
+    int_expr(table_columns.server_id),
+    int_expr(table_columns.conversation_id),
+    int_expr(table_columns.sender_id),
+    int_expr(table_columns.is_outgoing),
+    int_expr(table_columns.create_time),
+    int_expr(table_columns.type),
+    int_expr(table_columns.subtype),
+    text_expr(table_columns.conversation),
+    text_expr(table_columns.sender),
+    hex_expr(table_columns.content),
+    hex_expr(table_columns.bytes_extra),
     quote_identifier(table),
     order_expr,
     limit);
 
-  std::vector<chat_message> messages;
-  for (const auto& parts : sqlite.rows(sql)) {
-    if (parts.size() < 13) {
-      continue;
+  sqlite.for_each_row(sql, [&](const std::vector<std::string>& parts) {
+    if (parts.size() < selected_message_row::column_count) {
+      return;
     }
 
     chat_message_row row{};
     row.source_database = db_path.filename().string();
     row.source_table = std::string(table);
-    row.local_id = parse_or<std::int64_t>(parts[0], 0);
-    row.server_id = parse_or<std::int64_t>(parts[1], 0);
-    row.conversation_id = parse_or<std::int64_t>(parts[2], 0);
-    row.sender_id = parse_or<std::int64_t>(parts[3], 0);
-    row.is_outgoing = parse_or<int>(parts[4], 0) != 0;
-    row.create_time = parse_or<std::int64_t>(parts[5], 0);
-    row.local_type = parse_or<int>(parts[6], 0);
-    row.subtype = parse_or<int>(parts[7], 0);
-    row.conversation = resolve_name(names, row.conversation_id, parts[8]);
+    row.local_id = parse_or<std::int64_t>(parts[selected_message_row::local_id], 0);
+    row.server_id = parse_or<std::int64_t>(parts[selected_message_row::server_id], 0);
+    row.conversation_id =
+      parse_or<std::int64_t>(parts[selected_message_row::conversation_id], 0);
+    row.sender_id = parse_or<std::int64_t>(parts[selected_message_row::sender_id], 0);
+    row.is_outgoing = parse_or<int>(parts[selected_message_row::is_outgoing], 0) != 0;
+    row.create_time = parse_or<std::int64_t>(parts[selected_message_row::create_time], 0);
+    row.local_type = parse_or<int>(parts[selected_message_row::type], 0);
+    row.subtype = parse_or<int>(parts[selected_message_row::subtype], 0);
+    row.conversation =
+      resolve_name(names, row.conversation_id, parts[selected_message_row::conversation]);
     if (row.conversation.empty()) {
       row.conversation = resolve_table_conversation(table_conversations, table);
     }
-    row.sender = resolve_name(names, row.sender_id, parts[9]);
+    row.sender = resolve_name(names, row.sender_id, parts[selected_message_row::sender]);
     if (!self_username.empty() && row.sender == self_username) {
       row.is_outgoing = true;
     }
-    row.raw_content_hex = parts[11];
+    row.raw_content_hex = parts[selected_message_row::content_hex];
     row.content = decode_message_content(row.raw_content_hex);
-    row.bytes_extra_hex = parts[12];
-    messages.push_back(normalize_chat_message(row));
-  }
-
-  return messages;
+    row.bytes_extra_hex = parts[selected_message_row::bytes_extra_hex];
+    handler(normalize_chat_message(row));
+  });
 }
 
 chat_message_enrichment enrich_message(
@@ -884,43 +932,63 @@ chat_message_enrichment enrich_message(
   return enrichment;
 }
 
+class chat_message_export_session {
+public:
+  explicit chat_message_export_session(const message_export_options& options)
+    : options_(options),
+      limit_per_table_(options.limit_per_table > 0 ? options.limit_per_table : 100),
+      sqlite_(options.message_db_path),
+      contacts_(options.contacts_db_path.empty()
+                  ? std::optional<contact_index>{}
+                  : std::make_optional(contact_index::load(options.contacts_db_path))),
+      avatar_output_dir_(options.avatar_output_dir.empty()
+                           ? std::filesystem::path(options.head_images_db_path.string() + ".avatars")
+                           : options.avatar_output_dir),
+      avatars_(options.head_images_db_path.empty()
+                 ? std::optional<avatar_index>{}
+                 : std::make_optional(
+                     avatar_index::load(options.head_images_db_path, avatar_output_dir_))),
+      names_(load_name_map(sqlite_)),
+      table_conversations_(build_table_conversation_map(names_)),
+      tables_(load_message_tables(sqlite_)) {}
+
+  void export_to(const exported_chat_message_handler& handler) const {
+    for (const auto& table : tables_) {
+      load_messages_from_table(sqlite_,
+        options_.message_db_path,
+        names_,
+        table_conversations_,
+        table,
+        options_.self_username,
+        limit_per_table_,
+        [&](chat_message message) {
+          if (options_.group_only && !message.is_group) {
+            return;
+          }
+          handler({message,
+            enrich_message(
+              message, contacts_ ? &*contacts_ : nullptr, avatars_ ? &*avatars_ : nullptr)});
+        });
+    }
+  }
+
+private:
+  message_export_options options_;
+  int limit_per_table_;
+  sqlite_database sqlite_;
+  std::optional<contact_index> contacts_;
+  std::filesystem::path avatar_output_dir_;
+  std::optional<avatar_index> avatars_;
+  std::map<std::int64_t, std::string> names_;
+  std::map<std::string, std::string> table_conversations_;
+  std::vector<std::string> tables_;
+};
+
 } // namespace
 
 void export_chat_messages(
   const message_export_options& options, const exported_chat_message_handler& handler) {
-  const sqlite_database sqlite(options.message_db_path);
-  const auto contacts = options.contacts_db_path.empty()
-                          ? std::optional<contact_index>{}
-                          : std::make_optional(contact_index::load(options.contacts_db_path));
-  const auto avatar_output_dir =
-    options.avatar_output_dir.empty()
-      ? std::filesystem::path(options.head_images_db_path.string() + ".avatars")
-      : options.avatar_output_dir;
-  const auto avatars =
-    options.head_images_db_path.empty()
-      ? std::optional<avatar_index>{}
-      : std::make_optional(avatar_index::load(options.head_images_db_path, avatar_output_dir));
-
-  const auto names = load_name_map(sqlite);
-  const auto table_conversations = build_table_conversation_map(names);
-  const auto tables = load_message_tables(sqlite);
-
-  for (const auto& table : tables) {
-    const auto messages = load_messages_from_table(sqlite,
-      options.message_db_path,
-      names,
-      table_conversations,
-      table,
-      options.self_username,
-      options.limit_per_table);
-    for (const auto& message : messages) {
-      if (options.group_only && !message.is_group) {
-        continue;
-      }
-      handler({message,
-        enrich_message(message, contacts ? &*contacts : nullptr, avatars ? &*avatars : nullptr)});
-    }
-  }
+  chat_message_export_session(options).export_to(handler);
 }
 
 std::vector<exported_chat_message> export_chat_messages(const message_export_options& options) {

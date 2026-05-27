@@ -24,6 +24,18 @@ enum class chat_message_kind {
   system,
 };
 
+enum class chat_message_app_kind {
+  unknown,
+  link,
+  file,
+  sticker,
+  record,
+  note,
+  mini_program,
+  reference,
+  pat,
+};
+
 struct chat_message_row {
   std::string source_database;
   std::string source_table;
@@ -70,6 +82,7 @@ struct chat_message_video {
 };
 
 struct chat_message_app {
+  chat_message_app_kind kind = chat_message_app_kind::unknown;
   int type = 0;
   int sdk_version = 0;
   std::string title;
@@ -94,6 +107,17 @@ struct chat_message_app {
   std::string file_uploading_url;
   std::string file_aes_key;
   std::int64_t file_size = 0;
+  std::string webview_share_url_original;
+  std::string webview_share_url_open;
+  std::string mini_program_username;
+  std::string mini_program_app_id;
+  std::string mini_program_page_path;
+  int mini_program_service_type = 0;
+  std::string pat_from_username;
+  std::string pat_chat_username;
+  std::string pat_patted_username;
+  std::string pat_suffix;
+  std::string pat_template;
 };
 
 struct chat_message_location {
@@ -125,6 +149,24 @@ struct chat_message_contact {
   int sex = 0;
 };
 
+struct chat_message_reference {
+  std::string source_display_name;
+  std::string source_username;
+  std::string source_content;
+  std::string source_create_time;
+  std::string source_server_id;
+  int source_type = 0;
+};
+
+struct chat_message_system {
+  std::string type;
+  std::string title;
+  std::string description;
+  std::string revoke_session;
+  std::string revoke_message_id;
+  std::string revoke_replace_message;
+};
+
 struct chat_message {
   std::string source_database;
   std::string source_table;
@@ -148,6 +190,8 @@ struct chat_message {
   std::optional<chat_message_app> app;
   std::optional<chat_message_location> location;
   std::optional<chat_message_contact> contact;
+  std::optional<chat_message_reference> reference;
+  std::optional<chat_message_system> system;
 };
 
 bool is_chat_room_username(std::string_view username);
@@ -156,6 +200,7 @@ std::optional<std::string> decompress_zstd_message_content(
   std::span<const std::byte> content, std::size_t max_output_size = 16 * 1024 * 1024);
 chat_message_kind classify_chat_message(int local_type, int subtype, std::string_view content);
 std::string_view chat_message_kind_name(chat_message_kind kind);
+std::string_view chat_message_app_kind_name(chat_message_app_kind kind);
 chat_message normalize_chat_message(const chat_message_row& row);
 
 } // namespace ksana::core

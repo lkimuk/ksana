@@ -1,0 +1,354 @@
+#include <ksana/core/message_exporter.h>
+
+#include <sqlite3.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+class sqlite_fixture {
+public:
+  explicit sqlite_fixture(const std::filesystem::path& path) {
+    sqlite3* handle = nullptr;
+    if (sqlite3_open(path.string().c_str(), &handle) != SQLITE_OK) {
+      const std::string message = handle != nullptr ? sqlite3_errmsg(handle) : "sqlite open failed";
+      if (handle != nullptr) {
+        sqlite3_close(handle);
+      }
+      throw std::runtime_error(message);
+    }
+    db_.reset(handle);
+  }
+
+  void exec(std::string_view sql) const {
+    char* error = nullptr;
+    if (sqlite3_exec(db_.get(), std::string(sql).c_str(), nullptr, nullptr, &error) != SQLITE_OK) {
+      std::string message = error != nullptr ? error : "sqlite exec failed";
+      sqlite3_free(error);
+      throw std::runtime_error(message);
+    }
+  }
+
+private:
+  struct database_deleter {
+    void operator()(sqlite3* db) const noexcept { sqlite3_close(db); }
+  };
+
+  std::unique_ptr<sqlite3, database_deleter> db_;
+};
+
+struct fixture_paths {
+  std::filesystem::path root;
+  std::filesystem::path message_db;
+  std::filesystem::path contacts_db;
+  std::filesystem::path head_images_db;
+  std::filesystem::path avatars;
+};
+
+fixture_paths make_paths() {
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("ksana-message-exporter-tests-" + std::to_string(std::rand()));
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+  return {
+    .root = root,
+    .message_db = root / "message.db",
+    .contacts_db = root / "contacts.db",
+    .head_images_db = root / "head_images.db",
+    .avatars = root / "avatars",
+  };
+}
+
+std::string blob_hex(std::string_view text) {
+  static constexpr char digits[] = "0123456789ABCDEF";
+  std::string output;
+  output.reserve(text.size() * 2);
+  for (const unsigned char value : text) {
+    output.push_back(digits[value >> 4]);
+    output.push_back(digits[value & 0x0f]);
+  }
+  return output;
+}
+
+std::string sql_blob(std::string_view text) { return "x'" + blob_hex(text) + "'"; }
+
+std::string reference_message_xml() {
+  return "<msg><appmsg appid=\"\" sdkver=\"0\">"
+         "<title>reply title</title>"
+         "<type>57</type>"
+         "<refermsg>"
+         "<type>1</type>"
+         "<svrid>777</svrid>"
+         "<fromusr>bob</fromusr>"
+         "<displayname>Bob</displayname>"
+         "<content>quoted &amp; escaped</content>"
+         "<createtime>1700000000</createtime>"
+         "</refermsg>"
+         "</appmsg></msg>";
+}
+
+std::string revoke_message_xml() {
+  return "<sysmsg type=\"revokemsg\">"
+         "<revokemsg>"
+         "<session>room@chatroom</session>"
+         "<msgid>888</msgid>"
+         "<replacemsg>Alice recalled a message</replacemsg>"
+         "</revokemsg>"
+         "</sysmsg>";
+}
+
+std::string mini_program_message_xml() {
+  return "<msg><appmsg appid=\"wx/mini\" sdkver=\"0\">"
+         "<title>mini title</title>"
+         "<des>mini description</des>"
+         "<type>33</type>"
+         "<url />"
+         "<weappinfo>"
+         "<username>gh_mini@app</username>"
+         "<appid>wx123</appid>"
+         "<pagepath>pages/index?x=1</pagepath>"
+         "<appservicetype>1</appservicetype>"
+         "</weappinfo>"
+         "</appmsg></msg>";
+}
+
+std::string pat_message_xml() {
+  return "<msg><appmsg appid=\"\" sdkver=\"0\">"
+         "<title>Alice patted Bob</title>"
+         "<type>62</type>"
+         "<patinfo>"
+         "<fromusername>alice</fromusername>"
+         "<chatusername>room@chatroom</chatusername>"
+         "<pattedusername>bob</pattedusername>"
+         "<patsuffix>waves</patsuffix>"
+         "<template>\"${alice}\" patted \"${bob}\"</template>"
+         "</patinfo>"
+         "</appmsg></msg>";
+}
+
+void create_message_db(const std::filesystem::path& path) {
+  sqlite_fixture db(path);
+  db.exec("create table Name2Id(user_name text);");
+  db.exec("insert into Name2Id(rowid, user_name) values"
+          "(1, 'room@chatroom'),"
+          "(2, 'alice'),"
+          "(3, 'self_user'),"
+          "(4, 'bob');");
+  db.exec("create table Msg_0("
+          "local_id integer,"
+          "msgSvrId integer,"
+          "talkerId integer,"
+          "real_sender_id integer,"
+          "isSend integer,"
+          "createTime integer,"
+          "type integer,"
+          "subType integer,"
+          "strTalker text,"
+          "strSender text,"
+          "content blob,"
+          "bytesExtra blob);");
+  db.exec(std::string("insert into Msg_0 values"
+                      "(10, 1000, 1, 2, 0, 300, 1, 0, '', '', ") +
+          sql_blob("alice:\nhello group") +
+          ", x''),"
+          "(11, 1001, 2, 2, 0, 200, 1, 0, '', '', " +
+          sql_blob("direct chat") +
+          ", x''),"
+          "(12, 1002, 1, 3, 0, 100, 1, 0, '', '', " +
+          sql_blob("self_user:\noutgoing group") +
+          ", x'0102'),"
+          "(13, 1003, 1, 2, 0, 90, 49, 57, '', '', " +
+          sql_blob(reference_message_xml()) +
+          ", x''),"
+          "(14, 1004, 1, 2, 0, 80, 10000, 0, '', '', " +
+          sql_blob(revoke_message_xml()) +
+          ", x''),"
+          "(15, 1005, 1, 2, 0, 70, 49, 33, '', '', " +
+          sql_blob(mini_program_message_xml()) +
+          ", x''),"
+          "(16, 1006, 1, 2, 0, 60, 49, 62, '', '', " +
+          sql_blob(pat_message_xml()) + ", x'');");
+}
+
+void create_contacts_db(const std::filesystem::path& path) {
+  sqlite_fixture db(path);
+  db.exec("create table contact("
+          "id integer,"
+          "username text,"
+          "nick_name text,"
+          "remark text,"
+          "alias text,"
+          "big_head_url text,"
+          "small_head_url text);");
+  db.exec("create table chat_room(id integer, username text, owner text, ext_buffer blob);");
+  db.exec("create table chatroom_member(room_id integer, member_id integer);");
+  db.exec("insert into contact values"
+          "(1, 'room@chatroom', 'Room Nick', 'C++ Joie de Coding', '', '', ''),"
+          "(2, 'alice', 'Alice Nick', 'Alice Remark', 'alice_alias', '', ''),"
+          "(3, 'self_user', 'Self Nick', '', '', '', ''),"
+          "(4, 'bob', 'Bob Nick', '', '', '', '');");
+  db.exec("insert into chat_room values(1, 'room@chatroom', 'self_user', x'');");
+  db.exec("insert into chatroom_member values(1, 2), (1, 3);");
+}
+
+void create_head_images_db(const std::filesystem::path& path) {
+  sqlite_fixture db(path);
+  db.exec("create table head_image("
+          "username text,"
+          "md5 text,"
+          "image_buffer blob,"
+          "update_time integer);");
+  db.exec("insert into head_image values"
+          "('room@chatroom', 'room_md5', x'89504E470D0A1A0A', 10),"
+          "('alice', 'alice_md5', x'FFD8FF00', 20);");
+}
+
+std::vector<ksana::core::exported_chat_message> export_group_messages(
+  const fixture_paths& paths, int limit_per_table) {
+  ksana::core::message_export_options options;
+  options.message_db_path = paths.message_db;
+  options.contacts_db_path = paths.contacts_db;
+  options.head_images_db_path = paths.head_images_db;
+  options.avatar_output_dir = paths.avatars;
+  options.self_username = "self_user";
+  options.limit_per_table = limit_per_table;
+  options.group_only = true;
+  return ksana::core::export_chat_messages(options);
+}
+
+void require(bool condition, std::string_view message) {
+  if (!condition) {
+    throw std::runtime_error(std::string(message));
+  }
+}
+
+const ksana::core::exported_chat_message& find_message(
+  const std::vector<ksana::core::exported_chat_message>& messages, std::int64_t local_id) {
+  const auto iter = std::find_if(messages.begin(), messages.end(), [&](const auto& message) {
+    return message.message.local_id == local_id;
+  });
+  if (iter == messages.end()) {
+    throw std::runtime_error("message not found");
+  }
+  return *iter;
+}
+
+void run_message_exporter_contract_tests() {
+  const auto paths = make_paths();
+  create_message_db(paths.message_db);
+  create_contacts_db(paths.contacts_db);
+  create_head_images_db(paths.head_images_db);
+
+  const auto messages = export_group_messages(paths, -1);
+  require(messages.size() == 6, "group_only should export only chatroom messages");
+
+  const auto& incoming = find_message(messages, 10);
+  require(incoming.message.conversation == "room@chatroom", "conversation id should resolve");
+  require(incoming.message.sender == "alice", "sender id should resolve");
+  require(incoming.message.content == "hello group", "group sender prefix should be removed");
+  require(incoming.message.is_group, "group message should be marked as group");
+  require(!incoming.message.is_outgoing, "incoming group message should stay incoming");
+  require(incoming.enrichment.room.has_value(), "room profile should be attached");
+  require(incoming.enrichment.room->display_name == "C++ Joie de Coding", "room name mismatch");
+  require(incoming.enrichment.sender.has_value(), "sender profile should be attached");
+  require(incoming.enrichment.sender->display_name == "Alice Remark", "sender display mismatch");
+  require(incoming.enrichment.sender_is_room_member == true, "sender membership mismatch");
+  require(incoming.enrichment.conversation_avatar.has_value(), "room avatar should be attached");
+  require(incoming.enrichment.conversation_avatar->byte_size == 8, "room avatar size mismatch");
+  require(std::filesystem::is_regular_file(incoming.enrichment.conversation_avatar->path),
+    "room avatar file should be written");
+  require(incoming.enrichment.sender_avatar.has_value(), "sender avatar should be attached");
+
+  const auto& outgoing = find_message(messages, 12);
+  require(outgoing.message.is_outgoing, "self username should mark message as outgoing");
+  require(outgoing.message.content == "outgoing group", "self prefix should be removed");
+  require(outgoing.message.bytes_extra_hex == "0102", "bytesExtra should be preserved as hex");
+
+  const auto& referenced = find_message(messages, 13);
+  require(referenced.message.kind == ksana::core::chat_message_kind::app,
+    "refermsg subtype should stay app");
+  require(referenced.message.app.has_value(), "refermsg app should be parsed");
+  require(referenced.message.app->kind == ksana::core::chat_message_app_kind::reference,
+    "refermsg app kind mismatch");
+  require(referenced.message.app->url.empty(), "self-closing app url should stay empty");
+  require(referenced.message.reference.has_value(), "refermsg should be parsed");
+  require(referenced.message.reference->source_username == "bob", "refermsg source mismatch");
+  require(
+    referenced.message.reference->source_display_name == "Bob", "refermsg display name mismatch");
+  require(referenced.message.reference->source_content == "quoted & escaped",
+    "refermsg content should decode xml entities");
+  require(referenced.message.reference->source_server_id == "777", "refermsg svrid mismatch");
+  require(referenced.message.reference->source_type == 1, "refermsg type mismatch");
+
+  const auto& revoked = find_message(messages, 14);
+  require(revoked.message.kind == ksana::core::chat_message_kind::system,
+    "sysmsg should be classified as system");
+  require(revoked.message.system.has_value(), "sysmsg should be parsed");
+  require(revoked.message.system->type == "revokemsg", "sysmsg type mismatch");
+  require(revoked.message.system->revoke_session == "room@chatroom", "revoke session mismatch");
+  require(revoked.message.system->revoke_message_id == "888", "revoke msgid mismatch");
+  require(revoked.message.system->revoke_replace_message == "Alice recalled a message",
+    "revoke replacement mismatch");
+
+  const auto& mini_program = find_message(messages, 15);
+  require(mini_program.message.app.has_value(), "mini program app should be parsed");
+  require(mini_program.message.app->kind == ksana::core::chat_message_app_kind::mini_program,
+    "mini program kind mismatch");
+  require(mini_program.message.app->title == "mini title",
+    "appmsg attributes containing slash should not block parsing");
+  require(mini_program.message.app->url.empty(), "self-closing app url should stay empty");
+  require(mini_program.message.app->mini_program_username == "gh_mini@app",
+    "mini program username mismatch");
+  require(mini_program.message.app->mini_program_app_id == "wx123",
+    "mini program appid mismatch");
+  require(mini_program.message.app->mini_program_page_path == "pages/index?x=1",
+    "mini program page path mismatch");
+  require(mini_program.message.app->mini_program_service_type == 1,
+    "mini program service type mismatch");
+
+  const auto& pat = find_message(messages, 16);
+  require(pat.message.app.has_value(), "pat app should be parsed");
+  require(pat.message.app->kind == ksana::core::chat_message_app_kind::pat, "pat kind mismatch");
+  require(pat.message.app->pat_from_username == "alice", "pat source mismatch");
+  require(pat.message.app->pat_chat_username == "room@chatroom", "pat chat mismatch");
+  require(pat.message.app->pat_patted_username == "bob", "pat target mismatch");
+  require(pat.message.app->pat_suffix == "waves", "pat suffix mismatch");
+  require(pat.message.app->pat_template == "\"${alice}\" patted \"${bob}\"",
+    "pat template mismatch");
+
+  std::size_t callback_count = 0;
+  ksana::core::message_export_options options;
+  options.message_db_path = paths.message_db;
+  options.group_only = true;
+  options.limit_per_table = 1;
+  ksana::core::export_chat_messages(options, [&](ksana::core::exported_chat_message message) {
+    require(message.message.is_group, "callback API should respect group_only");
+    ++callback_count;
+  });
+  require(callback_count == 1, "callback API should respect positive limit_per_table");
+
+  std::filesystem::remove_all(paths.root);
+}
+
+} // namespace
+
+int main() {
+  try {
+    run_message_exporter_contract_tests();
+  }
+  catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+  return 0;
+}

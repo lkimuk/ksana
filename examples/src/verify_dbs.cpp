@@ -1,8 +1,5 @@
 #include <ksana/ksana.h>
 
-#include "example_support.h"
-
-#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <set>
@@ -35,17 +32,6 @@ std::vector<std::filesystem::path> collect_db_paths(int argc, char** argv) {
   }
 
   return db_paths;
-}
-
-bool sqlite_quick_check_ok(const std::filesystem::path& db_path) {
-  try {
-    const ksana::examples::sqlite_database sqlite(db_path);
-    const auto rows = sqlite.rows("pragma quick_check;");
-    return rows.size() == 1 && rows.front().size() == 1 && rows.front().front() == "ok";
-  }
-  catch (const std::exception&) {
-    return false;
-  }
 }
 
 } // namespace
@@ -89,13 +75,18 @@ int main(int argc, char** argv) {
         ksana::core::decrypt_database_with_wal(db_path, output_path, candidate);
       std::cout << "decrypted " << db_path.filename().string() << " -> " << output_path.string();
       if (wal_result.wal_found) {
-        if (sqlite_quick_check_ok(output_path)) {
+        if (wal_result.wal_applied) {
           std::cout << " (wal frames: " << wal_result.frames_applied
                     << ", transactions: " << wal_result.transactions_applied << ')';
         }
-        else {
-          ksana::core::decrypt_database(db_path, output_path, candidate);
+        else if (wal_result.wal_rolled_back) {
           std::cout << " (wal skipped: quick_check failed after merge)";
+        }
+        else if (wal_result.wal_skipped) {
+          std::cout << " (wal skipped: validation failed)";
+        }
+        else {
+          std::cout << " (wal found: no committed frames applied)";
         }
       }
       std::cout << '\n';

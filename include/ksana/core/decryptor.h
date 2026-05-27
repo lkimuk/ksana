@@ -10,6 +10,9 @@ namespace ksana::core {
 
 struct database_wal_merge_result {
   bool wal_found = false;
+  bool wal_applied = false;
+  bool wal_skipped = false;
+  bool wal_rolled_back = false;
   std::size_t frames_applied = 0;
   std::size_t transactions_applied = 0;
 };
