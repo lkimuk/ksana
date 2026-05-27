@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <exception>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -123,7 +124,15 @@ std::vector<key_candidate> find_keys_for_databases(
   salts.reserve(db_paths.size());
 
   for (const auto& db_path : db_paths) {
-    salts.push_back(read_database_salt(db_path));
+    try {
+      salts.push_back(read_database_salt(db_path));
+    } catch (const std::exception&) {
+      // Bad or partially copied databases should not abort a batch key search.
+    }
+  }
+
+  if (salts.empty()) {
+    return {};
   }
 
   auto candidates = find_keys_for_salts(salts);
@@ -131,9 +140,14 @@ std::vector<key_candidate> find_keys_for_databases(
 
   for (const auto& candidate : candidates) {
     for (const auto& db_path : db_paths) {
-      if (validate_key(db_path, candidate)) {
+      try {
+        if (!validate_key(db_path, candidate)) {
+          continue;
+        }
         verified.push_back(candidate);
         break;
+      } catch (const std::exception&) {
+        // Keep validating the remaining databases in the same batch.
       }
     }
   }

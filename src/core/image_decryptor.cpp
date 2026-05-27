@@ -136,6 +136,9 @@ public:
     std::vector<std::byte> data(static_cast<std::size_t>(size));
     input.seekg(0);
     input.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    if (!input) {
+      throw std::runtime_error("failed to read image file");
+    }
     return data;
   }
 
@@ -151,6 +154,9 @@ public:
 
     output.write(
       reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    if (!output) {
+      throw std::runtime_error("failed to write output image file");
+    }
   }
 
 private:

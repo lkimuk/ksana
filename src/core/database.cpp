@@ -183,7 +183,7 @@ page_bytes read_page(const std::filesystem::path& path, std::size_t page_number)
   input.seekg(static_cast<std::streamoff>((page_number - 1) * database_page_size));
   input.read(reinterpret_cast<char*>(page.data()), static_cast<std::streamsize>(page.size()));
 
-  if (input.gcount() <= 0) {
+  if (input.gcount() != static_cast<std::streamsize>(page.size())) {
     throw std::runtime_error("failed to read database page");
   }
 
