@@ -317,18 +317,59 @@ examples/src/verify_dbs.cpp
 .\build\examples\Debug\verify_dbs.exe
 ```
 
+低侵入和可审计选项：
+
+```powershell
+.\build\examples\Debug\verify_dbs.exe --dry-run
+.\build\examples\Debug\verify_dbs.exe --explain-risk
+.\build\examples\Debug\verify_dbs.exe --audit-log build\verify_audit.jsonl
+.\build\examples\Debug\verify_dbs.exe --key-cache build\ksana_key_cache.txt --save-key-cache
+.\build\examples\Debug\verify_dbs.exe --key-cache build\ksana_key_cache.txt --no-scan
+.\build\examples\Debug\verify_dbs.exe --key-cache build\ksana_key_cache.txt --clear-key-cache
+.\build\examples\Debug\verify_dbs.exe --snapshot-first --snapshot-dir build\verify_snapshot
+.\build\examples\Debug\verify_dbs.exe --cleanup-report build\verify_cleanup.md
+.\build\examples\Debug\verify_dbs.exe --plan-json build\verify_plan.json --dry-run
+.\build\examples\Debug\verify_dbs.exe --db-name sns.db --max-dbs 1
+.\build\examples\Debug\verify_dbs.exe --copy-delay-ms 25
+.\build\examples\Debug\verify_dbs.exe --output-dir build\verify_output
+```
+
+`--key-cache` 是显式 opt-in。缓存按数据库 salt 保存已验证 key，可以在后续运行中先验证缓存，
+缓存覆盖所有目标数据库时会跳过微信进程内存扫描，从而减少 `OpenProcess` /
+`ReadProcessMemory` 类敏感行为。缓存文件本身属于敏感数据，默认不会创建；只有同时传入
+`--save-key-cache` 才会写入。`--no-scan` 可强制只用缓存，缓存缺失或失效时直接失败。
+
+同一个数据库在未重建或 rekey 的情况下，salt/key 通常稳定，可通过 cache 复用；不同数据库
+不应假设共用同一个 key。缓存每次使用前都会重新按目标数据库验证，验证失败会丢弃该条缓存。
+cache 文件写入时会带 metadata，并尽量收紧为当前用户可读写。`--clear-key-cache` 可显式删除缓存。
+
+`--snapshot-first` 会先把 `.db/.db-wal/.db-shm` 复制到 snapshot 目录，再对快照离线验证和解密，
+减少对 live DB 的反复读取。`--cleanup-report` 会记录本次生成的 snapshot、明文 sqlite、key cache
+等敏感文件，方便人工清理。`--plan-json` 会在执行前输出机器可读计划，适合 GUI 或自动化确认。
+
+默认会拒绝把输出、snapshot、key cache、plan、cleanup report 写回源 DB 目录，避免把明文或 key
+放回应用数据目录。确有需要时可显式传入 `--allow-unsafe-output`。
+
+`--db-name`、`--max-dbs` 用于缩小本次读取范围；`--copy-delay-ms` 用于 snapshot 复制时做固定背压，
+降低 I/O 峰值。它们是透明的低侵入控制，不用于隐藏或伪装行为。
+
 它会：
 
 ```text
 1. 收集目录下的 .db 文件
-2. 读取每个 db 的 salt
-3. 扫描微信进程内存
-4. 验证候选 key
-5. 解密验证成功的 db
-6. 如果存在 <db>-wal，尝试离线 checkpoint 到输出 sqlite
-7. 校验 WAL salt/checksum，通过后才合并 committed frames
-8. WAL 合并后跑 PRAGMA quick_check；失败时自动回退为只解主库
-9. 输出到 build/verify_output
+2. 按 --db-name / --max-dbs 缩小范围
+3. 校验输出路径不写回源 DB 目录
+4. 如果设置 --snapshot-first，先复制 DB/WAL/SHM 到 snapshot 目录
+5. 读取工作 DB 的 salt
+6. 如果传入 key cache，先验证缓存 key
+7. 只在缓存未覆盖目标数据库且未设置 --no-scan 时扫描微信进程内存
+8. 验证候选 key
+9. 解密验证成功的 db
+10. 如果存在 <db>-wal，尝试离线 checkpoint 到输出 sqlite
+11. 校验 WAL salt/checksum，通过后才合并 committed frames
+12. WAL 合并后跑 PRAGMA quick_check；失败时自动回退为只解主库
+13. 输出到 build/verify_output 或 --output-dir 指定目录
+14. 如果设置 --cleanup-report，记录本次产生的敏感输出
 ```
 
 ## 实测结果

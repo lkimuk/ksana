@@ -1890,6 +1890,108 @@ Baseline anomaly detection
 6. 删除或伪造审计记录。
 ```
 
+### 已实现的低侵入策略
+
+当前 `verify_dbs` 示例已经把“减少被误判”和“保持可审计”落到工程接口上。这里的目标不是隐藏行为，
+而是减少不必要的敏感操作，并把必要操作解释清楚。
+
+已支持：
+
+```text
+dry-run:
+  只展示会读取哪些数据库、会写入哪些输出文件，不扫描进程、不解密、不写明文 sqlite。
+
+explain-risk:
+  在执行前说明为什么可能需要读取进程内存、输出目录在哪里、不会修改源数据库。
+
+audit-log:
+  用 JSONL 记录数据库选择、key cache 使用、是否触发进程内存扫描、解密输出等事件。
+  审计日志不记录 raw key、聊天正文或 token。
+
+key-cache:
+  显式 opt-in 的敏感缓存。按数据库 salt 保存已验证 key。
+  后续运行先读取数据库 salt 并重新验证缓存 key，验证通过才使用。
+  写入时带 metadata，并尽量收紧为当前用户可读写。
+
+no-scan:
+  强制只使用 key cache。缓存缺失或验证失败时直接失败，不再退回进程内存扫描。
+
+snapshot-first:
+  先复制 DB/WAL/SHM 到工作目录，再对快照离线处理，减少对 live DB 的反复读取。
+
+cleanup-report:
+  记录本次生成的 snapshot、明文 sqlite、key cache 等敏感文件，方便人工清理。
+
+plan-json:
+  输出机器可读执行计划，方便 GUI、自动化和人工确认。
+
+path guard:
+  默认拒绝把输出、snapshot、key cache、plan、cleanup report 写回源 DB 目录。
+
+scope limit:
+  通过 --db-name / --max-dbs 缩小本次读取范围。
+
+copy backpressure:
+  通过固定 --copy-delay-ms 控制 snapshot 复制节奏，降低 I/O 峰值。
+
+output-dir:
+  明确指定明文 sqlite 输出目录，避免散落到不可预期位置。
+```
+
+这类设计可以降低误判风险的原因：
+
+```text
+1. 重复运行时，cache 命中后不再打开微信进程做内存扫描。
+2. 每次使用 cache 前都会重新验证目标 DB salt 和 HMAC，不盲信旧 key。
+3. 敏感行为变成显式参数，而不是隐式自动发生。
+4. 审计日志能解释“为什么访问、访问了什么、输出到哪里”。
+5. dry-run 可以先让用户和安全策略看到计划，而不是直接执行。
+6. snapshot-first 把后续验证和解密转为离线处理，减少 live DB 访问次数。
+7. 路径保护避免把明文 sqlite 或 key cache 写回应用数据目录。
+8. 范围过滤和固定背压减少不必要读取和突发 I/O。
+```
+
+key 是否每次都不同：
+
+```text
+同一个数据库在没有重建、迁移、清库或 rekey 的情况下，salt/key 通常稳定。
+不同数据库不应假设共用同一个 key。
+因此 key cache 按数据库 salt 建索引，并且每次使用前都要对目标数据库重新验证。
+```
+
+推荐使用方式：
+
+```powershell
+# 第一次显式建立敏感缓存，并记录审计
+.\verify_dbs.exe --key-cache build\ksana_key_cache.txt --save-key-cache --audit-log build\verify_audit.jsonl
+
+# 后续运行只使用已验证缓存；缓存不覆盖时失败，不读取进程内存
+.\verify_dbs.exe --key-cache build\ksana_key_cache.txt --no-scan --audit-log build\verify_audit.jsonl
+
+# 执行前先查看计划和风险说明
+.\verify_dbs.exe --dry-run --explain-risk
+
+# 先快照再离线处理，并记录清理清单
+.\verify_dbs.exe --snapshot-first --snapshot-dir build\verify_snapshot --cleanup-report build\verify_cleanup.md
+
+# 输出机器可读计划；只处理指定 DB
+.\verify_dbs.exe --dry-run --plan-json build\verify_plan.json --db-name sns.db --max-dbs 1
+
+# 显式清理 key cache
+.\verify_dbs.exe --key-cache build\ksana_key_cache.txt --clear-key-cache
+```
+
+不做的事情：
+
+```text
+1. 不隐藏进程、窗口、模块或文件访问。
+2. 不绕过 EDR、杀毒、目标软件自保护或系统审计。
+3. 不伪造、删除或篡改审计记录。
+4. 不注入目标进程，不修改目标进程状态。
+5. 不把 key cache 默认落盘；只有显式 --save-key-cache 才写入。
+6. 不使用随机延迟、身份伪装或链路拆分来破坏安全产品关联。
+```
+
 一句话总结：
 
 ```text
