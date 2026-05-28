@@ -2,16 +2,12 @@
 
 #include "example_support.h"
 
-#include <algorithm>
+#include <cstddef>
 #include <ctime>
 #include <filesystem>
-#include <format>
 #include <iostream>
-#include <optional>
-#include <set>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -20,61 +16,6 @@
 #endif
 
 namespace {
-
-std::set<std::string> load_columns(const std::filesystem::path& db_path, std::string_view table) {
-  const ksana::examples::sqlite_database sqlite(db_path);
-  std::set<std::string> columns;
-  for (const auto& parts : sqlite.rows(std::format("pragma table_info(\"{}\");", table))) {
-    if (parts.size() >= 2) {
-      columns.insert(parts[1]);
-    }
-  }
-  return columns;
-}
-
-std::optional<std::string> first_column(
-  const std::set<std::string>& columns, std::initializer_list<std::string_view> candidates) {
-  for (const auto candidate : candidates) {
-    if (columns.find(std::string(candidate)) != columns.end()) {
-      return std::string(candidate);
-    }
-  }
-  return std::nullopt;
-}
-
-std::string quote_identifier(std::string_view name) {
-  std::string output = "\"";
-  for (const char value : name) {
-    output += value == '"' ? "\"\"" : std::string(1, value);
-  }
-  output += '"';
-  return output;
-}
-
-std::string sql_literal(std::string_view value) {
-  std::string output = "'";
-  for (const char ch : value) {
-    if (ch == '\'') {
-      output += "''";
-    } else {
-      output.push_back(ch);
-    }
-  }
-  output += "'";
-  return output;
-}
-
-std::string text_expr(const std::optional<std::string>& column) {
-  return column ? "coalesce(" + quote_identifier(*column) + ", '')" : "null";
-}
-
-std::string hex_expr(const std::optional<std::string>& column) {
-  return column ? "hex(coalesce(" + quote_identifier(*column) + ", ''))" : "''";
-}
-
-std::string int_expr(const std::optional<std::string>& column) {
-  return column ? "coalesce(" + quote_identifier(*column) + ", 0)" : "0";
-}
 
 std::string json_escape(std::string_view text) {
   std::string output;
@@ -105,82 +46,6 @@ std::string json_escape(std::string_view text) {
 
 void write_json_string(std::ostream& output, std::string_view key, std::string_view value) {
   output << '"' << key << "\":\"" << json_escape(value) << '"';
-}
-
-std::vector<ksana::core::moment_post> load_moments(
-  const std::filesystem::path& db_path, int limit, std::string_view username_filter = {}) {
-  constexpr std::string_view table = "SnsTimeLine";
-  const auto columns = load_columns(db_path, table);
-  if (columns.empty()) {
-    throw std::runtime_error("SnsTimeLine table not found");
-  }
-
-  const auto id_col = first_column(columns, {"snsId", "SnsId", "sns_id", "id", "Id", "tid"});
-  const auto tid_col = first_column(columns, {"tid", "Tid", "snsId", "SnsId", "sns_id", "id"});
-  const auto username_col =
-    first_column(columns, {"userName", "username", "UserName", "strUserName", "user_name"});
-  const auto nickname_col =
-    first_column(columns, {"nickName", "nickname", "NickName", "displayName"});
-  const auto create_col =
-    first_column(columns, {"createTime", "CreateTime", "createtime", "create_time", "timestamp"});
-  const auto type_col = first_column(columns, {"type", "Type", "contentType", "ContentType"});
-  const auto content_col =
-    first_column(columns, {"contentDesc", "ContentDesc", "content_desc", "description", "desc"});
-  const auto raw_col = first_column(
-    columns, {"rawXml", "RawXml", "xml", "XML", "objectDesc", "ObjectDesc", "content", "Content",
-               "pack_info_buf", "PackInfoBuf", "attrBuf", "AttrBuf", "buffer", "Buffer"});
-
-  const auto order_expr = create_col ? quote_identifier(*create_col) + " desc" : "rowid desc";
-  const auto where_expr =
-    !username_filter.empty() && username_col
-      ? std::format(" where {} = {}", quote_identifier(*username_col), sql_literal(username_filter))
-      : std::string {};
-  const auto query_limit = !username_filter.empty() && username_col ? limit : limit * 10;
-  const auto sql =
-    std::format("select {}, {}, {}, {}, {}, {}, {}, {} from {}{} order by {} limit {};",
-      text_expr(id_col),
-      text_expr(tid_col),
-      text_expr(username_col),
-      text_expr(nickname_col),
-      int_expr(create_col),
-      int_expr(type_col),
-      hex_expr(content_col),
-      hex_expr(raw_col),
-      quote_identifier(table),
-      where_expr,
-      order_expr,
-      query_limit);
-
-  const ksana::examples::sqlite_database sqlite(db_path);
-  std::vector<ksana::core::moment_post> posts;
-  for (const auto& parts : sqlite.rows(sql)) {
-    if (parts.size() < 8) {
-      continue;
-    }
-
-    ksana::core::moment_row row{};
-    row.id = parts[0];
-    row.tid = parts[1];
-    row.username = parts[2];
-    row.nickname = parts[3];
-    row.create_time = ksana::examples::number_parser::or_value<std::int64_t>(parts[4], 0);
-    row.type = ksana::examples::number_parser::or_value<int>(parts[5], 0);
-    row.content_desc = ksana::examples::hex_codec::text(parts[6]);
-    row.raw_xml = ksana::examples::hex_codec::text(parts[7]);
-    auto post = ksana::core::parse_moment_row(row);
-    if (!username_filter.empty() && post.username != username_filter) {
-      continue;
-    }
-    posts.push_back(std::move(post));
-  }
-
-  std::stable_sort(posts.begin(), posts.end(), [](const auto& left, const auto& right) {
-    return left.create_time > right.create_time;
-  });
-  if (static_cast<int>(posts.size()) > limit) {
-    posts.resize(static_cast<std::size_t>(limit));
-  }
-  return posts;
 }
 
 void write_post_json(std::ostream& output, const ksana::core::moment_post& post) {
@@ -230,7 +95,8 @@ std::string display_name(const ksana::core::moment_post& post) {
   return "(unknown)";
 }
 
-void write_post_text(std::ostream& output, std::size_t index, const ksana::core::moment_post& post) {
+void write_post_text(
+  std::ostream& output, std::size_t index, const ksana::core::moment_post& post) {
   output << "----- #" << (index + 1) << " -----\n";
   output << "nickname: " << display_name(post) << '\n';
   output << "time: " << format_timestamp(post.create_time) << '\n';
@@ -294,13 +160,18 @@ int main() {
 
   try {
     const auto database = decrypt_first_available_sns_db();
-    const auto posts = load_moments(database.sqlite_path, 20, database.self_username);
+    ksana::core::moment_export_options options;
+    options.sns_db_path = database.sqlite_path;
+    options.limit = 20;
+    options.username = database.self_username;
+    const auto posts = ksana::core::export_moments(options);
 
     for (std::size_t index = 0; index < posts.size(); ++index) {
       write_post_text(std::cout, index, posts[index]);
     }
     return posts.empty() ? 1 : 0;
-  } catch (const std::exception& error) {
+  }
+  catch (const std::exception& error) {
     std::cerr << "print_moments failed: " << error.what() << '\n';
     return 1;
   }

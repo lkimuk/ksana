@@ -3,71 +3,13 @@
 #include "example_support.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <filesystem>
-#include <format>
 #include <iostream>
-#include <optional>
-#include <set>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace {
-
-std::set<std::string> load_columns(const std::filesystem::path& db_path, std::string_view table) {
-  const ksana::examples::sqlite_database sqlite(db_path);
-  std::set<std::string> columns;
-  for (const auto& parts : sqlite.rows(std::format("pragma table_info(\"{}\");", table))) {
-    if (parts.size() >= 2) {
-      columns.insert(parts[1]);
-    }
-  }
-  return columns;
-}
-
-std::optional<std::string> first_column(
-  const std::set<std::string>& columns, std::initializer_list<std::string_view> candidates) {
-  for (const auto candidate : candidates) {
-    if (columns.find(std::string(candidate)) != columns.end()) {
-      return std::string(candidate);
-    }
-  }
-  return std::nullopt;
-}
-
-std::string quote_identifier(std::string_view name) {
-  std::string output = "\"";
-  for (const char value : name) {
-    if (value == '"') {
-      output += "\"\"";
-    } else {
-      output.push_back(value);
-    }
-  }
-  output += '"';
-  return output;
-}
-
-std::string text_expr(const std::optional<std::string>& column) {
-  if (!column) {
-    return "null";
-  }
-  return "coalesce(" + quote_identifier(*column) + ", '')";
-}
-
-std::string hex_expr(const std::optional<std::string>& column) {
-  if (!column) {
-    return "''";
-  }
-  return "hex(coalesce(" + quote_identifier(*column) + ", ''))";
-}
-
-std::string int_expr(const std::optional<std::string>& column) {
-  if (!column) {
-    return "0";
-  }
-  return "coalesce(" + quote_identifier(*column) + ", 0)";
-}
 
 std::string json_escape(std::string_view text) {
   std::string output;
@@ -101,7 +43,8 @@ std::string json_escape(std::string_view text) {
         output += "\\u00";
         output.push_back(digits[value >> 4]);
         output.push_back(digits[value & 0xf]);
-      } else {
+      }
+      else {
         output.push_back(static_cast<char>(value));
       }
       break;
@@ -114,64 +57,34 @@ void write_json_string(std::ostream& output, std::string_view key, std::string_v
   output << '"' << key << "\":\"" << json_escape(value) << '"';
 }
 
-std::vector<ksana::core::moment_post> load_moments(
-  const std::filesystem::path& db_path, int limit) {
-  constexpr std::string_view table = "SnsTimeLine";
-  const auto columns = load_columns(db_path, table);
-  if (columns.empty()) {
-    throw std::runtime_error("SnsTimeLine table not found or has no visible columns");
-  }
+void write_json_number(std::ostream& output, std::string_view key, std::int64_t value) {
+  output << '"' << key << "\":" << value;
+}
 
-  const auto id_col = first_column(columns, {"snsId", "SnsId", "sns_id", "id", "Id"});
-  const auto tid_col = first_column(columns, {"tid", "Tid", "snsId", "SnsId", "sns_id", "id"});
-  const auto username_col =
-    first_column(columns, {"userName", "username", "UserName", "strUserName", "user_name"});
-  const auto nickname_col =
-    first_column(columns, {"nickName", "nickname", "NickName", "displayName"});
-  const auto create_col =
-    first_column(columns, {"createTime", "CreateTime", "createtime", "create_time", "timestamp"});
-  const auto type_col = first_column(columns, {"type", "Type", "contentType", "ContentType"});
-  const auto content_col = first_column(
-    columns, {"contentDesc", "ContentDesc", "content_desc", "description", "desc"});
-  const auto raw_col = first_column(
-    columns, {"rawXml", "RawXml", "xml", "XML", "objectDesc", "ObjectDesc", "content", "Content",
-               "pack_info_buf", "PackInfoBuf", "attrBuf", "AttrBuf", "buffer", "Buffer"});
+void write_live_photo_json(std::ostream& output, const ksana::core::moment_live_photo& live) {
+  output << '{';
+  write_json_string(output, "videoUrl", live.video_url);
+  output << ',';
+  write_json_string(output, "md5", live.md5);
+  output << ',';
+  write_json_string(output, "fileId", live.file_id);
+  output << ',';
+  write_json_number(output, "size", live.size);
+  output << ',';
+  write_json_string(output, "hdMd5", live.hd_md5);
+  output << ',';
+  write_json_string(output, "hdFileId", live.hd_file_id);
+  output << ',';
+  write_json_number(output, "hdSize", live.hd_size);
+  output << ',';
+  write_json_number(output, "duration", live.duration);
+  output << ',';
+  write_json_number(output, "stillImageTimeMs", live.still_image_time_ms);
+  output << '}';
+}
 
-  const auto order_expr = create_col ? quote_identifier(*create_col) + " desc" : "rowid desc";
-  const auto sql = std::format("select {}, {}, {}, {}, {}, {}, {}, {} from {} order by {} limit {};",
-    text_expr(id_col),
-    text_expr(tid_col),
-    text_expr(username_col),
-    text_expr(nickname_col),
-    int_expr(create_col),
-    int_expr(type_col),
-    hex_expr(content_col),
-    hex_expr(raw_col),
-    quote_identifier(table),
-    order_expr,
-    limit);
-
-  const ksana::examples::sqlite_database sqlite(db_path);
-  std::vector<ksana::core::moment_post> posts;
-  for (const auto& parts : sqlite.rows(sql)) {
-    if (parts.size() < 8) {
-      continue;
-    }
-
-    ksana::core::moment_row row{};
-    row.id = parts[0];
-    row.tid = parts[1];
-    row.username = parts[2];
-    row.nickname = parts[3];
-    row.create_time = ksana::examples::number_parser::or_value<std::int64_t>(parts[4], 0);
-    row.type = ksana::examples::number_parser::or_value<int>(parts[5], 0);
-    row.content_desc = ksana::examples::hex_codec::text(parts[6]);
-    row.raw_xml = ksana::examples::hex_codec::text(parts[7]);
-
-    posts.push_back(ksana::core::parse_moment_row(row));
-  }
-
-  return posts;
+void write_json_double(std::ostream& output, std::string_view key, double value) {
+  output << '"' << key << "\":" << value;
 }
 
 void write_media_json(std::ostream& output, const ksana::core::moment_media& media) {
@@ -187,6 +100,69 @@ void write_media_json(std::ostream& output, const ksana::core::moment_media& med
   write_json_string(output, "key", media.key);
   output << ',';
   write_json_string(output, "encIdx", media.enc_idx);
+  output << ',';
+  write_json_number(output, "type", media.type);
+  output << ',';
+  write_json_number(output, "width", media.width);
+  output << ',';
+  write_json_number(output, "height", media.height);
+  output << ',';
+  write_json_number(output, "size", media.size);
+  output << ',';
+  output << "\"live\":";
+  if (media.live) {
+    write_live_photo_json(output, *media.live);
+  }
+  else {
+    output << "null";
+  }
+  output << '}';
+}
+
+void write_comment_emoji_json(
+  std::ostream& output, const ksana::core::moment_comment_emoji& emoji) {
+  output << '{';
+  write_json_string(output, "url", emoji.url);
+  output << ',';
+  write_json_string(output, "md5", emoji.md5);
+  output << ',';
+  write_json_string(output, "encryptUrl", emoji.encrypt_url);
+  output << ',';
+  write_json_string(output, "aesKey", emoji.aes_key);
+  output << ',';
+  write_json_number(output, "width", emoji.width);
+  output << ',';
+  write_json_number(output, "height", emoji.height);
+  output << '}';
+}
+
+void write_location_json(std::ostream& output, const ksana::core::moment_location& location) {
+  output << '{';
+  if (location.latitude) {
+    write_json_double(output, "latitude", *location.latitude);
+  }
+  else {
+    output << "\"latitude\":null";
+  }
+  output << ',';
+  if (location.longitude) {
+    write_json_double(output, "longitude", *location.longitude);
+  }
+  else {
+    output << "\"longitude\":null";
+  }
+  output << ',';
+  write_json_string(output, "city", location.city);
+  output << ',';
+  write_json_string(output, "country", location.country);
+  output << ',';
+  write_json_string(output, "poiName", location.poi_name);
+  output << ',';
+  write_json_string(output, "poiAddress", location.poi_address);
+  output << ',';
+  write_json_string(output, "poiAddressName", location.poi_address_name);
+  output << ',';
+  write_json_string(output, "label", location.label);
   output << '}';
 }
 
@@ -243,9 +219,22 @@ void write_post_json(std::ostream& output, const ksana::core::moment_post& post)
     write_json_string(output, "refUsername", comment.ref_username);
     output << ',';
     write_json_string(output, "refNickname", comment.ref_nickname);
+    output << ",\"emojis\":[";
+    for (std::size_t emoji_index = 0; emoji_index < comment.emojis.size(); ++emoji_index) {
+      if (emoji_index != 0) {
+        output << ',';
+      }
+      write_comment_emoji_json(output, comment.emojis[emoji_index]);
+    }
+    output << ']';
     output << '}';
   }
-  output << "]}";
+  output << ']';
+  if (post.location) {
+    output << ",\"location\":";
+    write_location_json(output, *post.location);
+  }
+  output << '}';
 }
 
 } // namespace
@@ -262,7 +251,10 @@ int main(int argc, char** argv) {
   }
 
   try {
-    const auto posts = load_moments(argv[1], limit);
+    ksana::core::moment_export_options options;
+    options.sns_db_path = std::filesystem::path(argv[1]);
+    options.limit = static_cast<std::size_t>(limit);
+    const auto posts = ksana::core::export_moments(options);
     std::cout << "[\n";
     for (std::size_t index = 0; index < posts.size(); ++index) {
       std::cout << "  ";
@@ -271,7 +263,8 @@ int main(int argc, char** argv) {
     }
     std::cout << "]\n";
     return 0;
-  } catch (const std::exception& error) {
+  }
+  catch (const std::exception& error) {
     std::cerr << "export_moments failed: " << error.what() << '\n';
     return 1;
   }

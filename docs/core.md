@@ -1041,22 +1041,59 @@ Copy-Item -LiteralPath "build\verify_output\message_resource.db.sqlite" -Destina
 include/ksana/core/moment.h
 src/core/moment.cpp
 examples/src/export_moments.cpp
+examples/src/print_moments.cpp
+examples/src/print_my_moments.cpp
 ```
 
 已接入：
 
 ```text
 discover_sns_databases()
+ksana::core::export_moments()
+ksana::core::download_moment_media()
 moment_row -> moment_post 解析
-rawXml/content 中的正文、媒体、点赞、评论、位置解析
+rawXml/content 中的正文、媒体、点赞、评论、评论表情、位置解析
 朋友圈媒体 URL 规范化
+朋友圈媒体和缩略图下载
+朋友圈媒体尺寸、大小、LivePhoto 元数据解析
 ```
 
-`export_moments` 示例读取的是已解密后的 `sns.db.sqlite`，输出 JSON：
+库级 API：
+
+```cpp
+ksana::core::moment_export_options options;
+options.sns_db_path = "sns.db.sqlite";
+options.limit = 50;
+
+auto posts = ksana::core::export_moments(options);
+
+options.username = "wxid_xxx";
+ksana::core::export_moments(options, [](ksana::core::moment_post post) {
+  // consume post
+});
+
+ksana::core::moment_media_download_options media_options;
+media_options.output_dir = "moment_media";
+media_options.include_thumbnails = true;
+media_options.include_live_videos = true;
+media_options.allow_insecure_http_fallback = true;
+
+for (const auto& post : posts) {
+  auto results = ksana::core::download_moment_media(post, media_options);
+}
+```
+
+`export_moments` 示例读取的是已解密后的 `sns.db.sqlite`，输出完整 JSON，包含媒体、点赞、评论、评论表情和位置：
 
 ```powershell
 .\build_verify\examples\Debug\verify_dbs.exe "C:\Users\ligx\Documents\xwechat_files\<account>\db_storage\sns\sns.db"
 .\build_verify\examples\Debug\export_moments.exe "build\verify_output\sns.db.sqlite" 50
+```
+
+媒体下载示例会先读取朋友圈，再按每条媒体返回逐项下载结果；单个 URL 失败不会中断整批：
+
+```powershell
+.\build_verify\examples\Debug\download_moment_media.exe "build\verify_output\sns.db.sqlite" "build\moment_media" 50 --thumbs --live
 ```
 
 也可以用一键示例自动发现默认路径、解密首个可用 `sns.db`，并直接输出前 20 条。
@@ -1088,11 +1125,30 @@ build\moment_output\<account>_sns.db.sqlite
 实现边界：
 
 ```text
-1. 示例直接链接 SQLite3 C API，不再调用 sqlite3.exe。
+1. core 直接链接 SQLite3 C API，不再调用 sqlite3.exe。
 2. SnsTimeLine 字段名按常见候选自动探测，适配不同版本时可能还要继续补列名。
-3. rawXml 解析使用宽容规则，先提取可稳定识别的正文、媒体、点赞、评论和位置。
-4. 朋友圈媒体下载、ISAAC64 解密、LivePhoto 视频恢复尚未接入。
+3. examples 只负责 CLI、解密编排和输出，朋友圈读取与筛选逻辑已下沉到 core API。
+4. rawXml 解析使用宽容规则，先提取可稳定识别的正文、媒体、点赞、评论和位置。
+5. 媒体下载支持 file/http/https URL；HTTP 下载当前优先使用 Windows WinHTTP，HTTPS 在 WinHTTP 失败时会尝试 URLMon。
+6. 已支持普通媒体、缩略图和 LivePhoto 视频下载、覆盖控制、已存在文件跳过、逐项失败结果。
+7. 微信 SNS CDN 存在 HTTPS GET 失败但 HTTP GET 可用的样本，`allow_insecure_http_fallback`
+   默认开启，可用 `--no-http-fallback` 关闭。
+8. LivePhoto 已解析和下载可见视频 URL；只有 fileid 而没有 URL 的样本还需要后续确认 CDN 换取方式。
+9. ISAAC64 解密尚未接入。
 ```
+
+后续待补样本：
+
+```text
+1. LivePhoto 样本：需要 <live> 中存在非零 duration/size，或非空 videoUrl/fileid/md5。
+2. 视频朋友圈样本：需要 type=15 或明确视频媒体，覆盖视频 URL、缩略图、token、key、encIdx。
+3. SNS CDN 失败样本：需要更多 HTTPS 失败、HTTP 400/403、疑似过期或需授权的 qpic.cn URL。
+4. 加密媒体样本：需要非空 key/encIdx 或疑似 ISAAC64 字段，用于确认解密输入输出。
+5. 多图/混合媒体样本：需要一条朋友圈多个 <media>，覆盖图文链接、纯图、多图、视频/图混合。
+```
+
+如果需要脱敏，优先保留 `<ContentObject>`、`<mediaList>`、`<media>`、`<live>`
+相关节点；用户名、正文、点赞和评论可以删除。
 
 清理命令：
 
