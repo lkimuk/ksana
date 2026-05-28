@@ -270,6 +270,47 @@ std::string proto_text(std::span<const std::byte> bytes) {
   return text;
 }
 
+struct contact_extra_profile {
+  std::string province;
+  std::string city;
+};
+
+contact_extra_profile parse_contact_extra_buffer(std::string_view ext_buffer_hex) {
+  const auto ext_buffer = hex_bytes(ext_buffer_hex);
+  if (!ext_buffer) {
+    return {};
+  }
+
+  contact_extra_profile profile{};
+  proto_reader reader{std::span<const std::byte>(*ext_buffer)};
+  while (!reader.done()) {
+    std::uint32_t field_number = 0;
+    std::uint8_t wire_type = 0;
+    if (!reader.read_key(field_number, wire_type)) {
+      return profile;
+    }
+
+    if (wire_type == 2 && (field_number == 6 || field_number == 7)) {
+      std::span<const std::byte> value;
+      if (!reader.read_bytes(value)) {
+        return profile;
+      }
+      if (field_number == 6) {
+        profile.province = proto_text(value);
+      }
+      else {
+        profile.city = proto_text(value);
+      }
+      continue;
+    }
+
+    if (!reader.skip(wire_type)) {
+      return profile;
+    }
+  }
+  return profile;
+}
+
 std::optional<chat_room_member_profile> parse_room_member_record(
   std::span<const std::byte> record) {
   proto_reader reader(record);
@@ -692,7 +733,43 @@ public:
     return enrichment;
   }
 
+  void export_room_members(
+    const chat_room_member_export_options& options, const chat_room_member_handler& handler) const {
+    for (const auto& [room_username, room] : room_by_username_) {
+      if (!matches_room(room, options)) {
+        continue;
+      }
+
+      for (const auto& member_username : room_member_usernames(room_username)) {
+        chat_room_member member{};
+        member.room = room;
+        if (const auto* contact = contact_by_username(member_username)) {
+          member.contact = *contact;
+        }
+        else {
+          member.contact.username = member_username;
+          member.contact.display_name = member_username;
+        }
+        if (const auto* profile = room_member_by_username(room_username, member_username)) {
+          member.room_display_name = profile->room_display_name;
+        }
+        handler(std::move(member));
+      }
+    }
+  }
+
 private:
+  static bool matches_room(
+    const chat_room_profile& room, const chat_room_member_export_options& options) {
+    if (options.room_username && room.username != *options.room_username) {
+      return false;
+    }
+    if (options.room_display_name && room.display_name != *options.room_display_name) {
+      return false;
+    }
+    return true;
+  }
+
   const chat_contact_profile* contact_by_username(std::string_view username) const {
     const auto iter = contact_by_username_.find(std::string(username));
     return iter == contact_by_username_.end() ? nullptr : &iter->second;
@@ -722,12 +799,41 @@ private:
     return member_iter == room_iter->second.end() ? nullptr : &member_iter->second;
   }
 
+  std::set<std::string> room_member_usernames(std::string_view room_username) const {
+    std::set<std::string> members;
+    if (const auto iter = member_usernames_by_room_.find(std::string(room_username));
+        iter != member_usernames_by_room_.end()) {
+      members.insert(iter->second.begin(), iter->second.end());
+    }
+    if (const auto iter = member_profiles_by_room_.find(std::string(room_username));
+        iter != member_profiles_by_room_.end()) {
+      for (const auto& member : iter->second) {
+        members.insert(member.first);
+      }
+    }
+    return members;
+  }
+
   void load_contacts(const sqlite_database& sqlite) {
-    const auto sql =
-      "select id, coalesce(username,''), coalesce(nick_name,''), coalesce(remark,''), "
-      "coalesce(alias,''), coalesce(big_head_url,''), coalesce(small_head_url,'') from contact;";
+    const auto columns = load_columns(sqlite, "contact");
+    if (columns.empty()) {
+      return;
+    }
+
+    const auto sql = std::format("select {}, {}, {}, {}, {}, {}, {}, {}, {}, {} from {};",
+      int_expr(first_column(columns, {"id", "Id"})),
+      text_expr(first_column(columns, {"username", "userName", "UserName"})),
+      text_expr(first_column(columns, {"nick_name", "nickname", "nickName", "NickName"})),
+      text_expr(first_column(columns, {"remark", "Remark"})),
+      text_expr(first_column(columns, {"alias", "Alias"})),
+      text_expr(first_column(columns, {"province", "Province", "province_name"})),
+      text_expr(first_column(columns, {"city", "City", "city_name"})),
+      text_expr(first_column(columns, {"big_head_url", "bigHeadUrl", "BigHeadUrl"})),
+      text_expr(first_column(columns, {"small_head_url", "smallHeadUrl", "SmallHeadUrl"})),
+      hex_expr(first_column(columns, {"extra_buffer", "extraBuffer", "ExtraBuffer"})),
+      quote_identifier("contact"));
     for (const auto& parts : sqlite.rows(sql)) {
-      if (parts.size() < 7 || parts[1].empty()) {
+      if (parts.size() < 10 || parts[1].empty()) {
         continue;
       }
 
@@ -737,8 +843,17 @@ private:
       contact.nickname = parts[2];
       contact.remark = parts[3];
       contact.alias = parts[4];
-      contact.big_head_url = parts[5];
-      contact.small_head_url = parts[6];
+      contact.province = parts[5];
+      contact.city = parts[6];
+      contact.big_head_url = parts[7];
+      contact.small_head_url = parts[8];
+      const auto extra = parse_contact_extra_buffer(parts[9]);
+      if (contact.province.empty()) {
+        contact.province = extra.province;
+      }
+      if (contact.city.empty()) {
+        contact.city = extra.city;
+      }
       contact.display_name =
         first_present({contact.remark, contact.nickname, contact.alias, contact.username});
       contact_by_id_.emplace(contact.id, contact.username);
@@ -996,6 +1111,58 @@ std::vector<exported_chat_message> export_chat_messages(const message_export_opt
   export_chat_messages(
     options, [&](exported_chat_message message) { exported.push_back(std::move(message)); });
   return exported;
+}
+
+void export_chat_room_members(
+  const chat_room_member_export_options& options, const chat_room_member_handler& handler) {
+  contact_index::load(options.contacts_db_path).export_room_members(options, handler);
+}
+
+std::vector<chat_room_member> export_chat_room_members(
+  const chat_room_member_export_options& options) {
+  std::vector<chat_room_member> members;
+  export_chat_room_members(
+    options, [&](chat_room_member member) { members.push_back(std::move(member)); });
+  return members;
+}
+
+std::vector<chat_room_member_city_stat> summarize_chat_room_member_cities(
+  const chat_room_member_city_stat_options& options) {
+  std::map<std::pair<std::string, std::string>, std::size_t> counts;
+  export_chat_room_members(options.members, [&](chat_room_member member) {
+    if (!options.include_unknown_location && member.contact.province.empty() &&
+        member.contact.city.empty()) {
+      return;
+    }
+    ++counts[{member.contact.province, member.contact.city}];
+  });
+
+  std::vector<chat_room_member_city_stat> stats;
+  stats.reserve(counts.size());
+  for (const auto& [location, count] : counts) {
+    stats.push_back({
+      .province = location.first,
+      .city = location.second,
+      .member_count = count,
+    });
+  }
+  std::sort(stats.begin(), stats.end(), [](const auto& left, const auto& right) {
+    if (left.member_count != right.member_count) {
+      return left.member_count > right.member_count;
+    }
+    if (left.province != right.province) {
+      return left.province < right.province;
+    }
+    return left.city < right.city;
+  });
+  return stats;
+}
+
+std::vector<chat_room_member_city_stat> summarize_chat_room_member_cities(
+  const chat_room_member_export_options& options) {
+  return summarize_chat_room_member_cities({
+    .members = options,
+  });
 }
 
 } // namespace ksana::core

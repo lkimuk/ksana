@@ -470,6 +470,7 @@ include/ksana/core/message_exporter.h
 src/core/message.cpp
 src/core/message_exporter.cpp
 examples/src/export_messages.cpp
+examples/src/export_room_city_stats.cpp
 ```
 
 当前目标是先把解密后的 `message_*.db.sqlite` 群聊主链路跑通，并保留 raw 字段，避免未知类型丢数据。
@@ -490,6 +491,22 @@ options.group_only = true;
 auto messages = ksana::core::export_chat_messages(options);
 ```
 
+群成员与城市分布 API：
+
+```cpp
+ksana::core::chat_room_member_export_options member_options;
+member_options.contacts_db_path = "contact.db.sqlite";
+member_options.room_display_name = "C++ Joie de Coding";
+
+auto members = ksana::core::export_chat_room_members(member_options);
+auto city_stats = ksana::core::summarize_chat_room_member_cities(member_options);
+
+ksana::core::chat_room_member_city_stat_options stat_options;
+stat_options.members = member_options;
+stat_options.include_unknown_location = false;
+auto known_city_stats = ksana::core::summarize_chat_room_member_cities(stat_options);
+```
+
 大批量导出可用流式接口，避免一次性保留所有消息：
 
 ```cpp
@@ -505,6 +522,8 @@ ksana::core::export_chat_messages(options, [](ksana::core::exported_chat_message
 .\build_current\examples\Debug\export_messages.exe build\verify_output\message_0.db.sqlite 100 --group-only --contacts build\verify_output\contact.db.sqlite
 .\build_current\examples\Debug\export_messages.exe build\verify_output\message_0.db.sqlite 100 --group-only --contacts build\verify_output\contact.db.sqlite --self wxid_ebuffjjcrcmv21
 .\build_current\examples\Debug\export_messages.exe build\verify_output\message_0.db.sqlite 100 --group-only --contacts build\verify_output\contact.db.sqlite --head-images build\verify_output\head_image.db.sqlite --avatar-output build\verify_output\avatars --self wxid_ebuffjjcrcmv21
+.\build_current\examples\Debug\export_room_city_stats.exe build\verify_output\contact.db.sqlite --room-name "C++ Joie de Coding"
+.\build_current\examples\Debug\export_room_city_stats.exe build\verify_output\contact.db.sqlite --room-name "C++ Joie de Coding" --known-only
 ```
 
 已支持：
@@ -526,7 +545,9 @@ appmsg 子类型可识别 link / file / sticker / record / note / mini_program /
 系统消息已覆盖 sysmsg type、title/des，以及撤回消息 session/msgid/replacemsg
 位置已覆盖 from_label / map_type；名片已覆盖 antispam ticket / encrypt username / openim appid
 可选读取 contact.db.sqlite，补全群名、群成员资料、头像 URL 和成员归属校验
+联系人资料已补充 province / city；优先读取显式列，真实 schema 中可从 contact.extra_buffer protobuf 字段回退解析
 解析 chat_room.ext_buffer 中的 protobuf 成员记录，补充 sender_room_member / sender_room_display_name
+支持按 room_username 或 room_display_name 枚举群成员，并输出群成员城市分布统计
 可选读取 head_image.db.sqlite，导出本地头像文件并补充 conversation_local_avatar / sender_local_avatar
 可选 --self <username> 修正当前账号发送的群消息 is_outgoing
 所有消息保留 raw_content_hex / bytes_extra_hex
@@ -580,6 +601,16 @@ structured field hits:
 app.action: 53
 app.app_id: 15
 app.file_extension: 11
+```
+
+真实 `contact.db.sqlite` 群成员城市分布验证：
+
+```text
+room: C++ Joie de Coding
+members: 436
+known locations: 4
+unknown locations: 432
+known-only city buckets: 4
 ```
 
 当前边界：

@@ -84,6 +84,10 @@ void write_profile_json(std::ostream& output, const ksana::core::chat_contact_pr
   output << ',';
   write_json_string(output, "alias", profile.alias);
   output << ',';
+  write_json_string(output, "province", profile.province);
+  output << ',';
+  write_json_string(output, "city", profile.city);
+  output << ',';
   write_json_string(output, "big_head_url", profile.big_head_url);
   output << ',';
   write_json_string(output, "small_head_url", profile.small_head_url);

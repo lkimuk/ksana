@@ -20,6 +20,8 @@ struct chat_contact_profile {
   std::string nickname;
   std::string remark;
   std::string alias;
+  std::string province;
+  std::string city;
   std::string big_head_url;
   std::string small_head_url;
 };
@@ -59,6 +61,18 @@ struct exported_chat_message {
   chat_message_enrichment enrichment;
 };
 
+struct chat_room_member {
+  chat_room_profile room;
+  chat_contact_profile contact;
+  std::string room_display_name;
+};
+
+struct chat_room_member_city_stat {
+  std::string province;
+  std::string city;
+  std::size_t member_count = 0;
+};
+
 struct message_export_options {
   std::filesystem::path message_db_path;
   std::filesystem::path contacts_db_path;
@@ -69,12 +83,36 @@ struct message_export_options {
   bool group_only = false;
 };
 
+struct chat_room_member_export_options {
+  std::filesystem::path contacts_db_path;
+  std::optional<std::string> room_username;
+  std::optional<std::string> room_display_name;
+};
+
+struct chat_room_member_city_stat_options {
+  chat_room_member_export_options members;
+  bool include_unknown_location = true;
+};
+
 using exported_chat_message_handler = std::function<void(exported_chat_message)>;
+using chat_room_member_handler = std::function<void(chat_room_member)>;
 
 void export_chat_messages(
   const message_export_options& options, const exported_chat_message_handler& handler);
 
 std::vector<exported_chat_message> export_chat_messages(const message_export_options& options);
+
+void export_chat_room_members(
+  const chat_room_member_export_options& options, const chat_room_member_handler& handler);
+
+std::vector<chat_room_member> export_chat_room_members(
+  const chat_room_member_export_options& options);
+
+std::vector<chat_room_member_city_stat> summarize_chat_room_member_cities(
+  const chat_room_member_city_stat_options& options);
+
+std::vector<chat_room_member_city_stat> summarize_chat_room_member_cities(
+  const chat_room_member_export_options& options);
 
 } // namespace ksana::core
 

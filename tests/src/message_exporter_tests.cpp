@@ -188,17 +188,22 @@ void create_contacts_db(const std::filesystem::path& path) {
           "nick_name text,"
           "remark text,"
           "alias text,"
+          "province text,"
+          "city text,"
           "big_head_url text,"
-          "small_head_url text);");
+          "small_head_url text,"
+          "extra_buffer blob);");
   db.exec("create table chat_room(id integer, username text, owner text, ext_buffer blob);");
   db.exec("create table chatroom_member(room_id integer, member_id integer);");
   db.exec("insert into contact values"
-          "(1, 'room@chatroom', 'Room Nick', 'C++ Joie de Coding', '', '', ''),"
-          "(2, 'alice', 'Alice Nick', 'Alice Remark', 'alice_alias', '', ''),"
-          "(3, 'self_user', 'Self Nick', '', '', '', ''),"
-          "(4, 'bob', 'Bob Nick', '', '', '', '');");
+          "(1, 'room@chatroom', 'Room Nick', 'C++ Joie de Coding', '', '', '', '', '', x''),"
+          "(2, 'alice', 'Alice Nick', 'Alice Remark', 'alice_alias', "
+          "'Guangdong', 'Shenzhen', '', '', x''),"
+          "(3, 'self_user', 'Self Nick', '', '', '', '', '', '', "
+          "x'32085368616E676861693A065075646F6E67'),"
+          "(4, 'bob', 'Bob Nick', '', '', '', '', '', '', x'');");
   db.exec("insert into chat_room values(1, 'room@chatroom', 'self_user', x'');");
-  db.exec("insert into chatroom_member values(1, 2), (1, 3);");
+  db.exec("insert into chatroom_member values(1, 2), (1, 3), (1, 4);");
 }
 
 void create_head_images_db(const std::filesystem::path& path) {
@@ -262,6 +267,8 @@ void run_message_exporter_contract_tests() {
   require(incoming.enrichment.room->display_name == "C++ Joie de Coding", "room name mismatch");
   require(incoming.enrichment.sender.has_value(), "sender profile should be attached");
   require(incoming.enrichment.sender->display_name == "Alice Remark", "sender display mismatch");
+  require(incoming.enrichment.sender->province == "Guangdong", "sender province mismatch");
+  require(incoming.enrichment.sender->city == "Shenzhen", "sender city mismatch");
   require(incoming.enrichment.sender_is_room_member == true, "sender membership mismatch");
   require(incoming.enrichment.conversation_avatar.has_value(), "room avatar should be attached");
   require(incoming.enrichment.conversation_avatar->byte_size == 8, "room avatar size mismatch");
@@ -336,6 +343,44 @@ void run_message_exporter_contract_tests() {
     ++callback_count;
   });
   require(callback_count == 1, "callback API should respect positive limit_per_table");
+
+  ksana::core::chat_room_member_export_options member_options;
+  member_options.contacts_db_path = paths.contacts_db;
+  member_options.room_display_name = "C++ Joie de Coding";
+
+  const auto members = ksana::core::export_chat_room_members(member_options);
+  require(members.size() == 3, "room member export should return chatroom members");
+  require(members[0].room.display_name == "C++ Joie de Coding", "member room name mismatch");
+  require(members[0].contact.username == "alice", "first member username mismatch");
+  require(members[0].contact.province == "Guangdong", "first member province mismatch");
+  require(members[0].contact.city == "Shenzhen", "first member city mismatch");
+  require(members[1].contact.username == "bob", "second member username mismatch");
+  require(members[1].contact.city.empty(), "second member city should stay unknown");
+  require(members[2].contact.username == "self_user", "third member username mismatch");
+  require(members[2].contact.province == "Shanghai", "extra_buffer province mismatch");
+  require(members[2].contact.city == "Pudong", "extra_buffer city mismatch");
+
+  const auto city_stats = ksana::core::summarize_chat_room_member_cities(member_options);
+  require(city_stats.size() == 3, "city stats should include known and unknown locations");
+  require(city_stats[0].member_count == 1, "city stat count mismatch");
+  require(city_stats[0].province.empty(), "unknown province should sort before named provinces");
+  require(city_stats[0].city.empty(), "unknown city should stay empty");
+  require(city_stats[1].province == "Guangdong", "known province mismatch");
+  require(city_stats[1].city == "Shenzhen", "known city mismatch");
+  require(city_stats[1].member_count == 1, "known city count mismatch");
+  require(city_stats[2].province == "Shanghai", "extra_buffer stat province mismatch");
+  require(city_stats[2].city == "Pudong", "extra_buffer stat city mismatch");
+  require(city_stats[2].member_count == 1, "extra_buffer stat count mismatch");
+
+  ksana::core::chat_room_member_city_stat_options stat_options;
+  stat_options.members = member_options;
+  stat_options.include_unknown_location = false;
+  const auto known_city_stats = ksana::core::summarize_chat_room_member_cities(stat_options);
+  require(known_city_stats.size() == 2, "known-only city stats should skip unknown locations");
+  require(known_city_stats[0].province == "Guangdong", "known-only province mismatch");
+  require(known_city_stats[0].city == "Shenzhen", "known-only city mismatch");
+  require(known_city_stats[1].province == "Shanghai", "known-only extra province mismatch");
+  require(known_city_stats[1].city == "Pudong", "known-only extra city mismatch");
 
   std::filesystem::remove_all(paths.root);
 }
