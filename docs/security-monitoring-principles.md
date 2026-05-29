@@ -1906,12 +1906,14 @@ explain-risk:
 
 audit-log:
   用 JSONL 记录数据库选择、key cache 使用、是否触发进程内存扫描、解密输出等事件。
+  每行包含 schema_version、tool、run_id、timestamp_epoch、operation、target、result 等字段。
   审计日志不记录 raw key、聊天正文或 token。
 
 key-cache:
   显式 opt-in 的敏感缓存。按数据库 salt 保存已验证 key。
   后续运行先读取数据库 salt 并重新验证缓存 key，验证通过才使用。
-  写入时带 metadata，并尽量收紧为当前用户可读写。
+  写入时带 metadata；Windows 下新 cache entry 使用当前用户 DPAPI 保护。
+  旧版明文 cache 仍可读取，非 Windows 平台保留明文格式并在文件头标注 plaintext。
 
 no-scan:
   强制只使用 key cache。缓存缺失或验证失败时直接失败，不再退回进程内存扫描。
@@ -1921,9 +1923,14 @@ snapshot-first:
 
 cleanup-report:
   记录本次生成的 snapshot、明文 sqlite、key cache 等敏感文件，方便人工清理。
+  每个产物带 level，例如 key cache / 明文 sqlite 为 critical，snapshot DB/WAL 为 medium-high/high。
 
 plan-json:
   输出机器可读执行计划，方便 GUI、自动化和人工确认。
+
+require-confirm:
+  真实执行前要求显式 --confirm。未确认时只生成计划/审计并退出；没有 plan-json 时打印 stdout 计划。
+  不创建 snapshot、不扫内存、不解密。
 
 path guard:
   默认拒绝把输出、snapshot、key cache、plan、cleanup report 写回源 DB 目录。
@@ -1932,7 +1939,7 @@ scope limit:
   通过 --db-name / --max-dbs 缩小本次读取范围。
 
 copy backpressure:
-  通过固定 --copy-delay-ms 控制 snapshot 复制节奏，降低 I/O 峰值。
+  通过固定 --copy-delay-ms 或按 MiB/s 的 --copy-rate-limit-mib 控制 snapshot 复制节奏，降低 I/O 峰值。
 
 output-dir:
   明确指定明文 sqlite 输出目录，避免散落到不可预期位置。

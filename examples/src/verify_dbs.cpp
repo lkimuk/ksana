@@ -2,20 +2,20 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
-#include <iomanip>
 #include <iostream>
 #include <limits>
-#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -26,10 +26,13 @@ struct verify_options {
   bool dry_run = false;
   bool explain_risk = false;
   bool no_scan = false;
+  bool require_confirm = false;
+  bool confirmed = false;
   bool save_key_cache = false;
   bool clear_key_cache = false;
   bool snapshot_first = false;
   int copy_delay_ms = 0;
+  std::optional<std::size_t> copy_rate_limit_mib;
   std::optional<std::size_t> max_dbs;
   std::optional<std::filesystem::path> audit_log_path;
   std::optional<std::filesystem::path> cleanup_report_path;
@@ -46,20 +49,60 @@ struct database_target {
   std::filesystem::path working_path;
 };
 
+enum class artifact_sensitivity {
+  medium,
+  medium_high,
+  high,
+  critical,
+};
+
+enum class process_memory_scan_mode {
+  disabled,
+  only_if_cache_misses,
+  enabled,
+};
+
 struct generated_artifact {
   std::string kind;
   std::filesystem::path path;
-  bool sensitive = true;
+  artifact_sensitivity sensitivity = artifact_sensitivity::high;
 };
 
-struct cached_key_entry {
-  ksana::salt_type salt;
-  ksana::key_type key;
+struct decryption_summary {
+  std::size_t decrypted_count = 0;
+  std::set<std::filesystem::path> decrypted_sources;
+
+  [[nodiscard]] bool includes_all(std::size_t target_count) const noexcept {
+    return decrypted_sources.size() == target_count;
+  }
 };
 
-struct cached_key_result {
-  std::vector<ksana::key_candidate> candidates;
-  std::set<std::filesystem::path> covered_paths;
+struct planned_database {
+  std::filesystem::path source;
+  std::filesystem::path working;
+  std::filesystem::path output;
+  std::filesystem::path snapshot_wal;
+  std::filesystem::path snapshot_shm;
+};
+
+struct verification_plan {
+  bool dry_run = false;
+  bool require_confirm = false;
+  bool confirmed = false;
+  bool snapshot_first = false;
+  bool no_scan = false;
+  int copy_delay_ms = 0;
+  std::optional<std::size_t> copy_rate_limit_mib;
+  std::optional<std::size_t> max_dbs;
+  process_memory_scan_mode process_scan_mode = process_memory_scan_mode::enabled;
+  std::filesystem::path output_dir;
+  std::optional<std::filesystem::path> snapshot_dir;
+  std::optional<std::filesystem::path> key_cache_path;
+  std::optional<std::filesystem::path> audit_log_path;
+  std::optional<std::filesystem::path> cleanup_report_path;
+  std::optional<std::filesystem::path> plan_json_path;
+  std::vector<std::string> db_name_filters;
+  std::vector<planned_database> databases;
 };
 
 std::string json_escape(std::string_view value) {
@@ -90,11 +133,71 @@ std::string json_escape(std::string_view value) {
   return output;
 }
 
+std::string current_epoch_seconds() {
+  const auto now = std::chrono::system_clock::now();
+  return std::to_string(std::chrono::system_clock::to_time_t(now));
+}
+
+std::string_view sensitivity_name(artifact_sensitivity sensitivity) {
+  switch (sensitivity) {
+  case artifact_sensitivity::medium:
+    return "medium";
+  case artifact_sensitivity::medium_high:
+    return "medium-high";
+  case artifact_sensitivity::high:
+    return "high";
+  case artifact_sensitivity::critical:
+    return "critical";
+  }
+  return "high";
+}
+
+process_memory_scan_mode effective_process_memory_scan_mode(const verify_options& options) {
+  if (options.no_scan) {
+    return process_memory_scan_mode::disabled;
+  }
+  return options.key_cache_path ? process_memory_scan_mode::only_if_cache_misses
+                                : process_memory_scan_mode::enabled;
+}
+
+std::string_view process_memory_scan_policy(process_memory_scan_mode mode) {
+  switch (mode) {
+  case process_memory_scan_mode::disabled:
+    return "disabled";
+  case process_memory_scan_mode::only_if_cache_misses:
+    return "only_if_cache_misses";
+  case process_memory_scan_mode::enabled:
+    return "enabled";
+  }
+  return "enabled";
+}
+
+std::string_view process_memory_scan_description(process_memory_scan_mode mode) {
+  switch (mode) {
+  case process_memory_scan_mode::disabled:
+    return "disabled";
+  case process_memory_scan_mode::only_if_cache_misses:
+    return "only if cache validation misses";
+  case process_memory_scan_mode::enabled:
+    return "enabled";
+  }
+  return "enabled";
+}
+
+void record_artifact(std::vector<generated_artifact>& artifacts,
+  std::string kind,
+  std::filesystem::path path,
+  artifact_sensitivity sensitivity) {
+  artifacts.push_back(
+    {.kind = std::move(kind), .path = std::move(path), .sensitivity = sensitivity});
+}
+
 class audit_log {
 public:
   audit_log() = default;
 
-  explicit audit_log(std::optional<std::filesystem::path> path) : path_(std::move(path)) {
+  explicit audit_log(std::optional<std::filesystem::path> path)
+      : path_(std::move(path)), run_id_(current_epoch_seconds()) {
     if (path_ && !path_->parent_path().empty()) {
       std::filesystem::create_directories(path_->parent_path());
     }
@@ -117,7 +220,9 @@ public:
       throw std::runtime_error("failed to open audit log: " + path_->string());
     }
 
-    log << "{\"event\":\"" << json_escape(event) << "\",\"operation\":\"" << json_escape(operation)
+    log << "{\"schema_version\":1,\"tool\":\"verify_dbs\",\"run_id\":\"" << json_escape(run_id_)
+        << "\",\"timestamp_epoch\":" << current_epoch_seconds() << ",\"event\":\""
+        << json_escape(event) << "\",\"operation\":\"" << json_escape(operation)
         << "\",\"target\":\"" << json_escape(target) << "\",\"result\":\"" << json_escape(result)
         << "\",\"reason\":\"" << json_escape(reason) << "\",\"output\":\"" << json_escape(output)
         << "\",\"bytes\":" << bytes << ",\"sensitive\":" << (sensitive ? "true" : "false") << "}\n";
@@ -125,6 +230,7 @@ public:
 
 private:
   std::optional<std::filesystem::path> path_;
+  std::string run_id_;
 };
 
 void print_usage() {
@@ -135,8 +241,10 @@ void print_usage() {
                "                  [--cleanup-report <path>]\n"
                "                  [--plan-json <path>]\n"
                "                  [--allow-unsafe-output]\n"
+               "                  [--require-confirm] [--confirm]\n"
                "                  [--db-name <filename>] [--max-dbs <count>]\n"
-               "                  [--copy-delay-ms <milliseconds>]\n"
+               "                  [--copy-delay-ms <milliseconds>] [--copy-rate-limit-mib "
+               "<mib-per-second>]\n"
                "                  [--output-dir <path>] [db-file-or-directory] [...]\n";
 }
 
@@ -173,6 +281,12 @@ verify_options parse_options(int argc, char** argv) {
     }
     else if (arg == "--dry-run") {
       options.dry_run = true;
+    }
+    else if (arg == "--require-confirm") {
+      options.require_confirm = true;
+    }
+    else if (arg == "--confirm") {
+      options.confirmed = true;
     }
     else if (arg == "--explain-risk") {
       options.explain_risk = true;
@@ -214,6 +328,13 @@ verify_options parse_options(int argc, char** argv) {
         throw std::invalid_argument("--copy-delay-ms is too large");
       }
       options.copy_delay_ms = static_cast<int>(value);
+    }
+    else if (arg == "--copy-rate-limit-mib") {
+      const auto value = require_number(arg);
+      if (value == 0) {
+        throw std::invalid_argument("--copy-rate-limit-mib must be greater than 0");
+      }
+      options.copy_rate_limit_mib = value;
     }
     else if (arg == "--key-cache") {
       options.key_cache_path = require_value(arg);
@@ -305,6 +426,51 @@ std::filesystem::path effective_snapshot_dir(const verify_options& options) {
   return options.output_dir / "snapshot";
 }
 
+std::filesystem::path decrypted_output_path(
+  const verify_options& options, const database_target& target) {
+  return options.output_dir / (target.source_path.filename().string() + ".sqlite");
+}
+
+verification_plan make_verification_plan(
+  const verify_options& options, const std::vector<database_target>& targets) {
+  verification_plan plan{
+    .dry_run = options.dry_run,
+    .require_confirm = options.require_confirm,
+    .confirmed = options.confirmed,
+    .snapshot_first = options.snapshot_first,
+    .no_scan = options.no_scan,
+    .copy_delay_ms = options.copy_delay_ms,
+    .copy_rate_limit_mib = options.copy_rate_limit_mib,
+    .max_dbs = options.max_dbs,
+    .process_scan_mode = effective_process_memory_scan_mode(options),
+    .output_dir = options.output_dir,
+    .snapshot_dir = options.snapshot_first
+                      ? std::optional<std::filesystem::path>(effective_snapshot_dir(options))
+                      : std::nullopt,
+    .key_cache_path = options.key_cache_path,
+    .audit_log_path = options.audit_log_path,
+    .cleanup_report_path = options.cleanup_report_path,
+    .plan_json_path = options.plan_json_path,
+    .db_name_filters = options.db_name_filters,
+  };
+
+  plan.databases.reserve(targets.size());
+  for (const auto& target : targets) {
+    plan.databases.push_back({.source = target.source_path,
+      .working = target.working_path,
+      .output = decrypted_output_path(options, target),
+      .snapshot_wal = ksana::core::database_sidecar_path(target.working_path, "-wal"),
+      .snapshot_shm = ksana::core::database_sidecar_path(target.working_path, "-shm")});
+  }
+  return plan;
+}
+
+ksana::core::database_snapshot_copy_options make_snapshot_copy_options(
+  const verify_options& options) {
+  return {.delay_after_database_ms = options.copy_delay_ms,
+    .rate_limit_mib = options.copy_rate_limit_mib};
+}
+
 std::string lower_ascii(std::string value) {
   std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
     return static_cast<char>(std::tolower(ch));
@@ -365,12 +531,6 @@ void validate_output_paths(
   }
 }
 
-std::string snapshot_prefix(std::size_t index) {
-  std::ostringstream output;
-  output << std::setw(4) << std::setfill('0') << (index + 1) << '_';
-  return output.str();
-}
-
 std::vector<database_target> make_database_targets(
   const verify_options& options, const std::vector<std::filesystem::path>& source_paths) {
   std::vector<database_target> targets;
@@ -383,11 +543,11 @@ std::vector<database_target> make_database_targets(
     return targets;
   }
 
-  const auto snapshot_root = effective_snapshot_dir(options);
-  for (std::size_t index = 0; index < source_paths.size(); ++index) {
-    const auto& source_path = source_paths[index];
-    targets.push_back({.source_path = source_path,
-      .working_path = snapshot_root / (snapshot_prefix(index) + source_path.filename().string())});
+  const auto snapshot_targets =
+    ksana::core::make_database_snapshot_targets(source_paths, effective_snapshot_dir(options));
+  for (const auto& snapshot_target : snapshot_targets) {
+    const auto& source_path = snapshot_target.source_path;
+    targets.push_back({.source_path = source_path, .working_path = snapshot_target.snapshot_path});
   }
   return targets;
 }
@@ -401,42 +561,27 @@ std::vector<std::filesystem::path> working_paths(const std::vector<database_targ
   return paths;
 }
 
-std::filesystem::path sidecar_path(const std::filesystem::path& db_path, std::string_view suffix) {
-  return std::filesystem::path(db_path.string() + std::string(suffix));
-}
-
-bool copy_if_exists(const std::filesystem::path& source, const std::filesystem::path& destination) {
-  if (!std::filesystem::exists(source)) {
-    return false;
-  }
-  std::filesystem::copy_file(
-    source, destination, std::filesystem::copy_options::overwrite_existing);
-  return true;
-}
-
-std::vector<generated_artifact> create_snapshots(
-  const std::vector<database_target>& targets, int copy_delay_ms) {
-  std::vector<generated_artifact> artifacts;
+std::vector<generated_artifact> create_snapshots(const std::vector<database_target>& targets,
+  const ksana::core::database_snapshot_copy_options& options) {
+  std::vector<ksana::core::database_snapshot_target> snapshot_targets;
+  snapshot_targets.reserve(targets.size());
   for (const auto& target : targets) {
-    if (!target.working_path.parent_path().empty()) {
-      std::filesystem::create_directories(target.working_path.parent_path());
-    }
-    std::filesystem::copy_file(
-      target.source_path, target.working_path, std::filesystem::copy_options::overwrite_existing);
-    artifacts.push_back({.kind = "snapshot_db", .path = target.working_path, .sensitive = true});
+    snapshot_targets.push_back(
+      {.source_path = target.source_path, .snapshot_path = target.working_path});
+  }
 
-    const auto wal_snapshot = sidecar_path(target.working_path, "-wal");
-    if (copy_if_exists(sidecar_path(target.source_path, "-wal"), wal_snapshot)) {
-      artifacts.push_back({.kind = "snapshot_wal", .path = wal_snapshot, .sensitive = true});
-    }
-
-    const auto shm_snapshot = sidecar_path(target.working_path, "-shm");
-    if (copy_if_exists(sidecar_path(target.source_path, "-shm"), shm_snapshot)) {
-      artifacts.push_back({.kind = "snapshot_shm", .path = shm_snapshot, .sensitive = true});
-    }
-
-    if (copy_delay_ms > 0) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(copy_delay_ms));
+  std::vector<generated_artifact> artifacts;
+  for (const auto& artifact : ksana::core::create_database_snapshots(snapshot_targets, options)) {
+    switch (artifact.type) {
+    case ksana::core::database_snapshot_artifact_type::database:
+      record_artifact(artifacts, "snapshot_db", artifact.path, artifact_sensitivity::medium_high);
+      break;
+    case ksana::core::database_snapshot_artifact_type::wal:
+      record_artifact(artifacts, "snapshot_wal", artifact.path, artifact_sensitivity::high);
+      break;
+    case ksana::core::database_snapshot_artifact_type::shm:
+      record_artifact(artifacts, "snapshot_shm", artifact.path, artifact_sensitivity::medium);
+      break;
     }
   }
   return artifacts;
@@ -460,54 +605,53 @@ void print_explain_risk(const verify_options& options) {
   }
 }
 
-void print_dry_run_plan(
-  const verify_options& options, const std::vector<database_target>& targets) {
+void print_dry_run_plan(const verification_plan& plan) {
   std::cout << "dry-run plan:\n";
-  std::cout << "  db files: " << targets.size() << '\n';
-  if (options.snapshot_first) {
-    std::cout << "  snapshot dir: " << effective_snapshot_dir(options).string() << '\n';
+  std::cout << "  db files: " << plan.databases.size() << '\n';
+  if (plan.snapshot_first && plan.snapshot_dir) {
+    std::cout << "  snapshot dir: " << plan.snapshot_dir->string() << '\n';
   }
-  for (const auto& target : targets) {
-    std::cout << "    read: " << target.source_path.string() << '\n';
-    if (options.snapshot_first) {
-      std::cout << "    snapshot: " << target.working_path.string() << '\n';
-      std::cout << "    snapshot sidecars: " << sidecar_path(target.working_path, "-wal").string()
-                << ", " << sidecar_path(target.working_path, "-shm").string() << '\n';
+  for (const auto& database : plan.databases) {
+    std::cout << "    read: " << database.source.string() << '\n';
+    if (plan.snapshot_first) {
+      std::cout << "    snapshot: " << database.working.string() << '\n';
+      std::cout << "    snapshot sidecars: " << database.snapshot_wal.string() << ", "
+                << database.snapshot_shm.string() << '\n';
     }
-    std::cout
-      << "    write: "
-      << (options.output_dir / (target.source_path.filename().string() + ".sqlite")).string()
-      << '\n';
+    std::cout << "    write: " << database.output.string() << '\n';
   }
-  if (options.key_cache_path) {
-    std::cout << "  key cache: " << options.key_cache_path->string() << '\n';
-    std::cout << "  process memory scan: "
-              << (options.no_scan ? "disabled" : "only if cache validation misses") << '\n';
+  if (plan.key_cache_path) {
+    std::cout << "  key cache: " << plan.key_cache_path->string() << '\n';
   }
-  else {
-    std::cout << "  process memory scan: enabled\n";
+  std::cout << "  process memory scan: " << process_memory_scan_description(plan.process_scan_mode)
+            << '\n';
+  if (plan.audit_log_path) {
+    std::cout << "  audit log: " << plan.audit_log_path->string() << '\n';
   }
-  if (options.audit_log_path) {
-    std::cout << "  audit log: " << options.audit_log_path->string() << '\n';
+  if (plan.cleanup_report_path) {
+    std::cout << "  cleanup report: " << plan.cleanup_report_path->string() << '\n';
   }
-  if (options.cleanup_report_path) {
-    std::cout << "  cleanup report: " << options.cleanup_report_path->string() << '\n';
+  if (plan.plan_json_path) {
+    std::cout << "  plan json: " << plan.plan_json_path->string() << '\n';
   }
-  if (options.plan_json_path) {
-    std::cout << "  plan json: " << options.plan_json_path->string() << '\n';
-  }
-  if (!options.db_name_filters.empty()) {
+  if (!plan.db_name_filters.empty()) {
     std::cout << "  db name filters:";
-    for (const auto& name : options.db_name_filters) {
+    for (const auto& name : plan.db_name_filters) {
       std::cout << ' ' << name;
     }
     std::cout << '\n';
   }
-  if (options.max_dbs) {
-    std::cout << "  max dbs: " << *options.max_dbs << '\n';
+  if (plan.max_dbs) {
+    std::cout << "  max dbs: " << *plan.max_dbs << '\n';
   }
-  if (options.copy_delay_ms > 0) {
-    std::cout << "  snapshot copy delay: " << options.copy_delay_ms << " ms\n";
+  if (plan.copy_delay_ms > 0) {
+    std::cout << "  snapshot copy delay: " << plan.copy_delay_ms << " ms\n";
+  }
+  if (plan.copy_rate_limit_mib) {
+    std::cout << "  snapshot copy rate limit: " << *plan.copy_rate_limit_mib << " MiB/s\n";
+  }
+  if (plan.require_confirm) {
+    std::cout << "  confirmation: " << (plan.confirmed ? "confirmed" : "required") << '\n';
   }
 }
 
@@ -515,20 +659,6 @@ std::uintmax_t file_size_or_zero(const std::filesystem::path& path) {
   std::error_code error;
   const auto size = std::filesystem::file_size(path, error);
   return error ? 0 : size;
-}
-
-std::string current_epoch_seconds() {
-  const auto now = std::chrono::system_clock::now();
-  return std::to_string(std::chrono::system_clock::to_time_t(now));
-}
-
-bool restrict_file_to_owner(const std::filesystem::path& path) {
-  std::error_code error;
-  std::filesystem::permissions(path,
-    std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-    std::filesystem::perm_options::replace,
-    error);
-  return !error;
 }
 
 void write_cleanup_report(
@@ -554,16 +684,31 @@ void write_cleanup_report(
     if (std::filesystem::exists(artifact.path)) {
       output << " (" << file_size_or_zero(artifact.path) << " bytes)";
     }
-    output << (artifact.sensitive ? " [sensitive]" : " [non-sensitive]") << '\n';
+    output << " [sensitive] [level: " << sensitivity_name(artifact.sensitivity) << "]\n";
   }
 
-  output << "\nReview the list before deleting anything. Key cache files contain raw database keys "
-            "when explicitly created with --save-key-cache.\n";
+  output << "\nReview the list before deleting anything. Key cache files contain database key "
+            "material when explicitly created with --save-key-cache; Windows builds protect it "
+            "with the current user's DPAPI profile.\n";
 }
 
-void write_plan_json(const std::filesystem::path& path,
-  const verify_options& options,
-  const std::vector<database_target>& targets) {
+void write_cleanup_report_if_requested(
+  const verify_options& options, const std::vector<generated_artifact>& artifacts) {
+  if (options.cleanup_report_path) {
+    write_cleanup_report(*options.cleanup_report_path, artifacts);
+  }
+}
+
+void write_final_cleanup_report_if_requested(
+  const verify_options& options, const std::vector<generated_artifact>& artifacts) {
+  if (!options.cleanup_report_path) {
+    return;
+  }
+  write_cleanup_report(*options.cleanup_report_path, artifacts);
+  std::cout << "cleanup report: " << options.cleanup_report_path->string() << '\n';
+}
+
+void write_plan_json(const std::filesystem::path& path, const verification_plan& plan) {
   if (!path.parent_path().empty()) {
     std::filesystem::create_directories(path.parent_path());
   }
@@ -574,178 +719,52 @@ void write_plan_json(const std::filesystem::path& path,
   }
 
   output << "{\n";
-  output << "  \"dry_run\": " << (options.dry_run ? "true" : "false") << ",\n";
-  output << "  \"snapshot_first\": " << (options.snapshot_first ? "true" : "false") << ",\n";
-  output << "  \"no_scan\": " << (options.no_scan ? "true" : "false") << ",\n";
-  output << "  \"copy_delay_ms\": " << options.copy_delay_ms << ",\n";
-  if (options.max_dbs) {
-    output << "  \"max_dbs\": " << *options.max_dbs << ",\n";
+  output << "  \"dry_run\": " << (plan.dry_run ? "true" : "false") << ",\n";
+  output << "  \"require_confirm\": " << (plan.require_confirm ? "true" : "false") << ",\n";
+  output << "  \"confirmed\": " << (plan.confirmed ? "true" : "false") << ",\n";
+  output << "  \"snapshot_first\": " << (plan.snapshot_first ? "true" : "false") << ",\n";
+  output << "  \"no_scan\": " << (plan.no_scan ? "true" : "false") << ",\n";
+  output << "  \"copy_delay_ms\": " << plan.copy_delay_ms << ",\n";
+  if (plan.copy_rate_limit_mib) {
+    output << "  \"copy_rate_limit_mib\": " << *plan.copy_rate_limit_mib << ",\n";
+  }
+  else {
+    output << "  \"copy_rate_limit_mib\": null,\n";
+  }
+  if (plan.max_dbs) {
+    output << "  \"max_dbs\": " << *plan.max_dbs << ",\n";
   }
   else {
     output << "  \"max_dbs\": null,\n";
   }
-  output << "  \"process_memory_scan\": \""
-         << (options.no_scan ? "disabled"
-                             : (options.key_cache_path ? "only_if_cache_misses" : "enabled"))
+  output << "  \"process_memory_scan\": \"" << process_memory_scan_policy(plan.process_scan_mode)
          << "\",\n";
-  output << "  \"output_dir\": \"" << json_escape(options.output_dir.string()) << "\",\n";
+  output << "  \"output_dir\": \"" << json_escape(plan.output_dir.string()) << "\",\n";
   output << "  \"db_name_filters\": [";
-  for (std::size_t index = 0; index < options.db_name_filters.size(); ++index) {
-    output << (index == 0 ? "" : ", ") << '"' << json_escape(options.db_name_filters[index]) << '"';
+  for (std::size_t index = 0; index < plan.db_name_filters.size(); ++index) {
+    output << (index == 0 ? "" : ", ") << '"' << json_escape(plan.db_name_filters[index]) << '"';
   }
   output << "],\n";
-  if (options.key_cache_path) {
-    output << "  \"key_cache\": \"" << json_escape(options.key_cache_path->string()) << "\",\n";
+  if (plan.key_cache_path) {
+    output << "  \"key_cache\": \"" << json_escape(plan.key_cache_path->string()) << "\",\n";
   }
   else {
     output << "  \"key_cache\": null,\n";
   }
   output << "  \"databases\": [\n";
-  for (std::size_t index = 0; index < targets.size(); ++index) {
-    const auto& target = targets[index];
+  for (std::size_t index = 0; index < plan.databases.size(); ++index) {
+    const auto& database = plan.databases[index];
     output << "    {\n";
-    output << "      \"source\": \"" << json_escape(target.source_path.string()) << "\",\n";
-    output << "      \"working\": \"" << json_escape(target.working_path.string()) << "\",\n";
-    output
-      << "      \"output\": \""
-      << json_escape(
-           (options.output_dir / (target.source_path.filename().string() + ".sqlite")).string())
-      << "\",\n";
-    output << "      \"snapshot_wal\": \""
-           << json_escape(sidecar_path(target.working_path, "-wal").string()) << "\",\n";
-    output << "      \"snapshot_shm\": \""
-           << json_escape(sidecar_path(target.working_path, "-shm").string()) << "\"\n";
-    output << "    }" << (index + 1 == targets.size() ? "\n" : ",\n");
+    output << "      \"source\": \"" << json_escape(database.source.string()) << "\",\n";
+    output << "      \"working\": \"" << json_escape(database.working.string()) << "\",\n";
+    output << "      \"output\": \"" << json_escape(database.output.string()) << "\",\n";
+    output << "      \"snapshot_wal\": \"" << json_escape(database.snapshot_wal.string())
+           << "\",\n";
+    output << "      \"snapshot_shm\": \"" << json_escape(database.snapshot_shm.string()) << "\"\n";
+    output << "    }" << (index + 1 == plan.databases.size() ? "\n" : ",\n");
   }
   output << "  ]\n";
   output << "}\n";
-}
-
-std::vector<cached_key_entry> load_key_cache(const std::filesystem::path& path) {
-  std::ifstream input(path);
-  if (!input) {
-    return {};
-  }
-
-  std::vector<cached_key_entry> entries;
-  std::string line;
-  while (std::getline(input, line)) {
-    if (line.empty() || line[0] == '#') {
-      continue;
-    }
-
-    std::istringstream parts(line);
-    std::string salt_hex;
-    std::string key_hex;
-    parts >> salt_hex >> key_hex;
-    const auto salt = ksana::salt_type::from_hex(salt_hex);
-    const auto key = ksana::key_type::from_hex(key_hex);
-    if (!salt || !key) {
-      continue;
-    }
-    entries.push_back({.salt = *salt, .key = *key});
-  }
-  return entries;
-}
-
-cached_key_result validate_cached_keys(const std::vector<std::filesystem::path>& db_paths,
-  const std::vector<cached_key_entry>& entries) {
-  cached_key_result result;
-
-  for (const auto& db_path : db_paths) {
-    ksana::salt_type db_salt;
-    try {
-      db_salt = ksana::core::read_database_salt(db_path);
-    }
-    catch (const std::exception&) {
-      continue;
-    }
-
-    for (const auto& entry : entries) {
-      if (entry.salt != db_salt) {
-        continue;
-      }
-      try {
-        if (!ksana::core::validate_key(db_path, entry.key)) {
-          continue;
-        }
-
-        ksana::key_candidate candidate;
-        candidate.enc_key = entry.key;
-        candidate.salt = entry.salt;
-        result.candidates.push_back(candidate);
-        result.covered_paths.insert(db_path);
-        break;
-      }
-      catch (const std::exception&) {
-      }
-    }
-  }
-
-  return result;
-}
-
-std::vector<std::filesystem::path> missing_paths(const std::vector<std::filesystem::path>& db_paths,
-  const std::set<std::filesystem::path>& covered_paths) {
-  std::vector<std::filesystem::path> missing;
-  for (const auto& db_path : db_paths) {
-    if (covered_paths.find(db_path) == covered_paths.end()) {
-      missing.push_back(db_path);
-    }
-  }
-  return missing;
-}
-
-void save_key_cache(const std::filesystem::path& path,
-  const std::vector<std::filesystem::path>& db_paths,
-  const std::vector<ksana::key_candidate>& candidates) {
-  std::map<std::string, std::string> cache_entries;
-
-  const auto existing_entries = load_key_cache(path);
-  for (const auto& entry : existing_entries) {
-    cache_entries[entry.salt.to_hex()] = entry.key.to_hex();
-  }
-
-  for (const auto& db_path : db_paths) {
-    ksana::salt_type salt;
-    try {
-      salt = ksana::core::read_database_salt(db_path);
-    }
-    catch (const std::exception&) {
-      continue;
-    }
-
-    for (const auto& candidate : candidates) {
-      try {
-        if (ksana::core::validate_key(db_path, candidate)) {
-          cache_entries[salt.to_hex()] = candidate.enc_key.to_hex();
-          break;
-        }
-      }
-      catch (const std::exception&) {
-      }
-    }
-  }
-
-  if (!path.parent_path().empty()) {
-    std::filesystem::create_directories(path.parent_path());
-  }
-  std::ofstream output(path, std::ios::trunc);
-  if (!output) {
-    throw std::runtime_error("failed to write key cache: " + path.string());
-  }
-  output << "# ksana key cache v1\n";
-  output << "# sensitive: stores database raw keys by salt; keep on trusted local storage only\n";
-  output << "# saved_at_epoch: " << current_epoch_seconds() << '\n';
-  output << "# source_db_count: " << db_paths.size() << '\n';
-  output << "# format: <salt_hex> <key_hex>\n";
-  for (const auto& [salt_hex, key_hex] : cache_entries) {
-    output << salt_hex << ' ' << key_hex << '\n';
-  }
-  output.close();
-  if (!restrict_file_to_owner(path)) {
-    std::cerr << "warning: failed to restrict key cache permissions: " << path.string() << '\n';
-  }
 }
 
 std::vector<ksana::key_candidate> load_or_scan_candidates(const verify_options& options,
@@ -755,22 +774,23 @@ std::vector<ksana::key_candidate> load_or_scan_candidates(const verify_options& 
   std::set<std::filesystem::path> covered_paths;
 
   if (options.key_cache_path) {
-    const auto entries = load_key_cache(*options.key_cache_path);
+    const ksana::core::key_cache_store key_cache(*options.key_cache_path);
+    const auto entries = key_cache.load();
     audit.write("key_cache_loaded",
       "load_key_cache",
-      options.key_cache_path->string(),
+      key_cache.path().string(),
       "success",
       "cache entries are validated against DB salts before use",
       {},
       entries.size(),
       true);
-    const auto cached = validate_cached_keys(db_paths, entries);
+    const auto cached = ksana::core::validate_cached_keys(db_paths, entries);
     candidates.insert(candidates.end(), cached.candidates.begin(), cached.candidates.end());
     covered_paths.insert(cached.covered_paths.begin(), cached.covered_paths.end());
     std::cout << "cached verified candidates: " << cached.candidates.size() << '\n';
   }
 
-  const auto missing = missing_paths(db_paths, covered_paths);
+  const auto missing = ksana::core::database_paths_missing_cached_keys(db_paths, covered_paths);
   if (missing.empty()) {
     std::cout << "process memory scan: skipped (key cache covers all db files)\n";
     audit.write("key_scan_skipped",
@@ -822,6 +842,166 @@ std::vector<ksana::key_candidate> load_or_scan_candidates(const verify_options& 
   return candidates;
 }
 
+void report_selected_databases(const verify_options& options,
+  const std::vector<database_target>& targets,
+  const audit_log& audit) {
+  std::cout << "db files: " << targets.size() << '\n';
+  for (const auto& target : targets) {
+    std::cout << "  " << target.source_path.string() << '\n';
+    if (options.snapshot_first) {
+      std::cout << "    snapshot -> " << target.working_path.string() << '\n';
+    }
+    audit.write("database_selected",
+      "select_database",
+      target.source_path.string(),
+      "success",
+      {},
+      {},
+      0,
+      true);
+  }
+}
+
+std::optional<int> handle_pre_execution_gate(const verify_options& options,
+  const std::vector<database_target>& targets,
+  const audit_log& audit,
+  std::vector<generated_artifact>& artifacts) {
+  const auto plan = make_verification_plan(options, targets);
+
+  if (options.plan_json_path) {
+    write_plan_json(*options.plan_json_path, plan);
+    record_artifact(artifacts, "plan_json", *options.plan_json_path, artifact_sensitivity::medium);
+    std::cout << "plan json: " << options.plan_json_path->string() << '\n';
+  }
+
+  if (options.dry_run) {
+    print_dry_run_plan(plan);
+    audit.write("dry_run",
+      "plan_sensitive_operations",
+      options.output_dir.string(),
+      "success",
+      {},
+      {},
+      0,
+      true);
+    return 0;
+  }
+
+  if (!options.require_confirm || options.confirmed) {
+    return std::nullopt;
+  }
+
+  if (!options.plan_json_path) {
+    print_dry_run_plan(plan);
+  }
+  std::cout << "confirmation required: rerun with --confirm after reviewing the plan";
+  if (options.plan_json_path) {
+    std::cout << " at " << options.plan_json_path->string();
+  }
+  else {
+    std::cout << " above";
+  }
+  std::cout << '\n';
+  audit.write("confirmation_required",
+    "require_user_confirmation",
+    options.output_dir.string(),
+    "skipped",
+    "rerun with --confirm after reviewing the plan",
+    {},
+    0,
+    true);
+  write_cleanup_report_if_requested(options, artifacts);
+  return 2;
+}
+
+void save_key_cache_if_requested(const verify_options& options,
+  const std::vector<std::filesystem::path>& db_paths,
+  const std::vector<ksana::key_candidate>& candidates,
+  const audit_log& audit,
+  std::vector<generated_artifact>& artifacts) {
+  if (!options.save_key_cache || !options.key_cache_path) {
+    return;
+  }
+
+  ksana::core::key_cache_store(*options.key_cache_path).save(db_paths, candidates);
+  record_artifact(artifacts, "key_cache", *options.key_cache_path, artifact_sensitivity::critical);
+  audit.write("key_cache_saved",
+    "save_key_cache",
+    options.key_cache_path->string(),
+    "success",
+    "sensitive key cache written by explicit user option",
+    {},
+    candidates.size(),
+    true);
+}
+
+void record_audit_log_artifact_if_requested(
+  const verify_options& options, std::vector<generated_artifact>& artifacts) {
+  if (options.audit_log_path) {
+    record_artifact(artifacts, "audit_log", *options.audit_log_path, artifact_sensitivity::medium);
+  }
+}
+
+void print_wal_merge_summary(
+  std::ostream& output, const ksana::core::database_wal_merge_result& result) {
+  if (!result.wal_found) {
+    return;
+  }
+
+  if (result.wal_applied) {
+    output << " (wal frames: " << result.frames_applied
+           << ", transactions: " << result.transactions_applied << ')';
+    return;
+  }
+  if (result.wal_rolled_back) {
+    output << " (wal skipped: quick_check failed after merge)";
+    return;
+  }
+  if (result.wal_skipped) {
+    output << " (wal skipped: validation failed)";
+    return;
+  }
+  output << " (wal found: no committed frames applied)";
+}
+
+decryption_summary decrypt_targets(const verify_options& options,
+  const std::vector<database_target>& targets,
+  const std::vector<ksana::key_candidate>& candidates,
+  const audit_log& audit,
+  std::vector<generated_artifact>& artifacts) {
+  std::filesystem::create_directories(options.output_dir);
+
+  decryption_summary summary;
+  for (const auto& target : targets) {
+    for (const auto& candidate : candidates) {
+      if (!ksana::core::validate_key(target.working_path, candidate)) {
+        continue;
+      }
+
+      const auto output_path = decrypted_output_path(options, target);
+      const auto wal_result =
+        ksana::core::decrypt_database_with_wal(target.working_path, output_path, candidate);
+      std::cout << "decrypted " << target.source_path.filename().string() << " -> "
+                << output_path.string();
+      print_wal_merge_summary(std::cout, wal_result);
+      std::cout << '\n';
+      audit.write("database_decrypted",
+        "decrypt_database",
+        target.source_path.string(),
+        "success",
+        wal_result.wal_skipped ? "wal skipped" : "",
+        output_path.string(),
+        std::filesystem::file_size(output_path),
+        true);
+      record_artifact(artifacts, "decrypted_sqlite", output_path, artifact_sensitivity::critical);
+      ++summary.decrypted_count;
+      summary.decrypted_sources.insert(target.source_path);
+      break;
+    }
+  }
+  return summary;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -851,42 +1031,14 @@ int main(int argc, char** argv) {
       return 1;
     }
 
-    std::cout << "db files: " << targets.size() << '\n';
-    for (const auto& target : targets) {
-      std::cout << "  " << target.source_path.string() << '\n';
-      if (options.snapshot_first) {
-        std::cout << "    snapshot -> " << target.working_path.string() << '\n';
-      }
-      audit.write("database_selected",
-        "select_database",
-        target.source_path.string(),
-        "success",
-        {},
-        {},
-        0,
-        true);
-    }
+    report_selected_databases(options, targets, audit);
 
-    if (options.plan_json_path) {
-      write_plan_json(*options.plan_json_path, options, targets);
-      std::cout << "plan json: " << options.plan_json_path->string() << '\n';
-    }
-
-    if (options.dry_run) {
-      print_dry_run_plan(options, targets);
-      audit.write("dry_run",
-        "plan_sensitive_operations",
-        options.output_dir.string(),
-        "success",
-        {},
-        {},
-        0,
-        true);
-      return 0;
+    if (const auto exit_code = handle_pre_execution_gate(options, targets, audit, artifacts)) {
+      return *exit_code;
     }
 
     if (options.snapshot_first) {
-      auto snapshot_artifacts = create_snapshots(targets, options.copy_delay_ms);
+      auto snapshot_artifacts = create_snapshots(targets, make_snapshot_copy_options(options));
       artifacts.insert(artifacts.end(), snapshot_artifacts.begin(), snapshot_artifacts.end());
     }
 
@@ -897,83 +1049,18 @@ int main(int argc, char** argv) {
     if (candidates.empty()) {
       std::cout.flush();
       std::cerr << "no verified key candidates found\n";
-      if (options.cleanup_report_path) {
-        write_cleanup_report(*options.cleanup_report_path, artifacts);
-      }
+      write_cleanup_report_if_requested(options, artifacts);
       return 1;
     }
 
-    if (options.save_key_cache && options.key_cache_path) {
-      save_key_cache(*options.key_cache_path, db_paths, candidates);
-      artifacts.push_back(
-        {.kind = "key_cache", .path = *options.key_cache_path, .sensitive = true});
-      audit.write("key_cache_saved",
-        "save_key_cache",
-        options.key_cache_path->string(),
-        "success",
-        "sensitive key cache written by explicit user option",
-        {},
-        candidates.size(),
-        true);
-    }
+    save_key_cache_if_requested(options, db_paths, candidates, audit, artifacts);
 
-    std::filesystem::create_directories(options.output_dir);
-    std::size_t decrypted_count = 0;
-    std::set<std::filesystem::path> decrypted_paths;
+    const auto decrypted = decrypt_targets(options, targets, candidates, audit, artifacts);
 
-    for (const auto& target : targets) {
-      for (const auto& candidate : candidates) {
-        if (!ksana::core::validate_key(target.working_path, candidate)) {
-          continue;
-        }
-
-        const auto output_path =
-          options.output_dir / (target.source_path.filename().string() + ".sqlite");
-        const auto wal_result =
-          ksana::core::decrypt_database_with_wal(target.working_path, output_path, candidate);
-        std::cout << "decrypted " << target.source_path.filename().string() << " -> "
-                  << output_path.string();
-        if (wal_result.wal_found) {
-          if (wal_result.wal_applied) {
-            std::cout << " (wal frames: " << wal_result.frames_applied
-                      << ", transactions: " << wal_result.transactions_applied << ')';
-          }
-          else if (wal_result.wal_rolled_back) {
-            std::cout << " (wal skipped: quick_check failed after merge)";
-          }
-          else if (wal_result.wal_skipped) {
-            std::cout << " (wal skipped: validation failed)";
-          }
-          else {
-            std::cout << " (wal found: no committed frames applied)";
-          }
-        }
-        std::cout << '\n';
-        audit.write("database_decrypted",
-          "decrypt_database",
-          target.source_path.string(),
-          "success",
-          wal_result.wal_skipped ? "wal skipped" : "",
-          output_path.string(),
-          std::filesystem::file_size(output_path),
-          true);
-        artifacts.push_back({.kind = "decrypted_sqlite", .path = output_path, .sensitive = true});
-        ++decrypted_count;
-        decrypted_paths.insert(target.source_path);
-        break;
-      }
-    }
-
-    std::cout << "decrypted count: " << decrypted_count << '\n';
-    if (options.audit_log_path) {
-      artifacts.push_back(
-        {.kind = "audit_log", .path = *options.audit_log_path, .sensitive = true});
-    }
-    if (options.cleanup_report_path) {
-      write_cleanup_report(*options.cleanup_report_path, artifacts);
-      std::cout << "cleanup report: " << options.cleanup_report_path->string() << '\n';
-    }
-    return decrypted_paths.size() == targets.size() ? 0 : 1;
+    std::cout << "decrypted count: " << decrypted.decrypted_count << '\n';
+    record_audit_log_artifact_if_requested(options, artifacts);
+    write_final_cleanup_report_if_requested(options, artifacts);
+    return decrypted.includes_all(targets.size()) ? 0 : 1;
   }
   catch (const std::exception& error) {
     std::cerr << "verify_dbs failed: " << error.what() << '\n';

@@ -44,3 +44,5 @@ endfunction()
 
 add_ksana_test(message_exporter_tests src/message_exporter_tests.cpp)
 add_ksana_test(moment_tests src/moment_tests.cpp)
+add_ksana_test(key_cache_tests src/key_cache_tests.cpp)
+add_ksana_test(database_snapshot_tests src/database_snapshot_tests.cpp)

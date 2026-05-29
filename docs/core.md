@@ -329,8 +329,11 @@ examples/src/verify_dbs.cpp
 .\build\examples\Debug\verify_dbs.exe --snapshot-first --snapshot-dir build\verify_snapshot
 .\build\examples\Debug\verify_dbs.exe --cleanup-report build\verify_cleanup.md
 .\build\examples\Debug\verify_dbs.exe --plan-json build\verify_plan.json --dry-run
+.\build\examples\Debug\verify_dbs.exe --plan-json build\verify_plan.json --require-confirm
+.\build\examples\Debug\verify_dbs.exe --plan-json build\verify_plan.json --require-confirm --confirm
 .\build\examples\Debug\verify_dbs.exe --db-name sns.db --max-dbs 1
 .\build\examples\Debug\verify_dbs.exe --copy-delay-ms 25
+.\build\examples\Debug\verify_dbs.exe --copy-rate-limit-mib 8
 .\build\examples\Debug\verify_dbs.exe --output-dir build\verify_output
 ```
 
@@ -341,17 +344,31 @@ examples/src/verify_dbs.cpp
 
 同一个数据库在未重建或 rekey 的情况下，salt/key 通常稳定，可通过 cache 复用；不同数据库
 不应假设共用同一个 key。缓存每次使用前都会重新按目标数据库验证，验证失败会丢弃该条缓存。
-cache 文件写入时会带 metadata，并尽量收紧为当前用户可读写。`--clear-key-cache` 可显式删除缓存。
+cache 文件写入时会带 metadata。Windows 下新写入的 cache entry 使用当前用户 DPAPI 保护，
+旧版明文 cache 仍可读取；非 Windows 平台保留明文格式并标注 plaintext。`--clear-key-cache`
+可显式删除缓存。
+缓存读写和验证现在由 `ksana::core::key_cache_store`、`validate_cached_keys` 和
+`database_paths_missing_cached_keys` 提供，CLI 只负责 opt-in、审计和流程编排；DPAPI 与缓存行格式细节
+不暴露给示例入口。
 
 `--snapshot-first` 会先把 `.db/.db-wal/.db-shm` 复制到 snapshot 目录，再对快照离线验证和解密，
 减少对 live DB 的反复读取。`--cleanup-report` 会记录本次生成的 snapshot、明文 sqlite、key cache
-等敏感文件，方便人工清理。`--plan-json` 会在执行前输出机器可读计划，适合 GUI 或自动化确认。
+等敏感文件，方便人工清理。`--audit-log` 输出 JSONL，每行带 `schema_version`、`tool`、`run_id`、
+`timestamp_epoch`、`operation`、`target`、`result` 等字段，但不写 raw key、正文或 token。
+snapshot 复制由 `ksana::core::make_database_snapshot_targets` 和 `create_database_snapshots`
+提供，CLI 只负责把 snapshot 产物映射到 cleanup report 的敏感等级。
+`--plan-json` 会在执行前输出机器可读计划，适合 GUI 或自动化确认。
+`--require-confirm` 会在真实执行前要求显式 `--confirm`；未确认时会在生成 plan/audit 后退出。
+如果没有设置 `--plan-json`，会把 dry-run 计划打印到 stdout；不会创建 snapshot、不扫描内存、不解密。
+cleanup report 会给每个产物标注敏感等级，例如 key cache 和明文 sqlite 为 `critical`，
+snapshot DB/WAL 为 `medium-high`/`high`，plan/audit 为 `medium`。
 
 默认会拒绝把输出、snapshot、key cache、plan、cleanup report 写回源 DB 目录，避免把明文或 key
 放回应用数据目录。确有需要时可显式传入 `--allow-unsafe-output`。
 
-`--db-name`、`--max-dbs` 用于缩小本次读取范围；`--copy-delay-ms` 用于 snapshot 复制时做固定背压，
-降低 I/O 峰值。它们是透明的低侵入控制，不用于隐藏或伪装行为。
+`--db-name`、`--max-dbs` 用于缩小本次读取范围；`--copy-delay-ms` 用于 snapshot 复制后做固定背压，
+`--copy-rate-limit-mib` 用于按 MiB/s 控制 snapshot 复制速度，降低 I/O 峰值。它们是透明的低侵入
+控制，不用于隐藏或伪装行为。
 
 它会：
 

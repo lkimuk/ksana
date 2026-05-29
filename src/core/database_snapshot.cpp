@@ -1,0 +1,141 @@
+#include <ksana/core/database_snapshot.h>
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace ksana::core {
+namespace {
+
+std::string snapshot_prefix(std::size_t index) {
+  std::ostringstream output;
+  output << std::setw(4) << std::setfill('0') << (index + 1) << '_';
+  return output.str();
+}
+
+void copy_file_with_optional_rate_limit(const std::filesystem::path& source,
+  const std::filesystem::path& destination,
+  const database_snapshot_copy_options& options) {
+  if (!options.rate_limit_mib) {
+    std::filesystem::copy_file(
+      source, destination, std::filesystem::copy_options::overwrite_existing);
+    return;
+  }
+
+  std::ifstream input(source, std::ios::binary);
+  if (!input) {
+    throw std::runtime_error("failed to open snapshot source: " + source.string());
+  }
+  std::ofstream output(destination, std::ios::binary | std::ios::trunc);
+  if (!output) {
+    throw std::runtime_error("failed to open snapshot destination: " + destination.string());
+  }
+
+  constexpr std::size_t buffer_size = 1024 * 1024;
+  const auto bytes_per_second = static_cast<double>(*options.rate_limit_mib) * 1024.0 * 1024.0;
+  std::vector<char> buffer(buffer_size);
+  std::uintmax_t copied = 0;
+  const auto started_at = std::chrono::steady_clock::now();
+
+  while (input) {
+    input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    const auto read_count = input.gcount();
+    if (read_count <= 0) {
+      break;
+    }
+
+    output.write(buffer.data(), read_count);
+    if (!output) {
+      throw std::runtime_error("failed while writing snapshot: " + destination.string());
+    }
+
+    copied += static_cast<std::uintmax_t>(read_count);
+    const auto expected_elapsed =
+      std::chrono::duration<double>(static_cast<double>(copied) / bytes_per_second);
+    const auto actual_elapsed = std::chrono::steady_clock::now() - started_at;
+    if (actual_elapsed < expected_elapsed) {
+      std::this_thread::sleep_for(expected_elapsed - actual_elapsed);
+    }
+  }
+
+  if (!input.eof()) {
+    throw std::runtime_error("failed while reading snapshot source: " + source.string());
+  }
+  output.close();
+  if (!output) {
+    throw std::runtime_error("failed while closing snapshot destination: " + destination.string());
+  }
+}
+
+bool copy_if_exists(const std::filesystem::path& source,
+  const std::filesystem::path& destination,
+  const database_snapshot_copy_options& options) {
+  if (!std::filesystem::exists(source)) {
+    return false;
+  }
+  copy_file_with_optional_rate_limit(source, destination, options);
+  return true;
+}
+
+} // namespace
+
+std::filesystem::path database_sidecar_path(
+  const std::filesystem::path& db_path, std::string_view suffix) {
+  return std::filesystem::path(db_path.string() + std::string(suffix));
+}
+
+std::filesystem::path indexed_database_snapshot_path(const std::filesystem::path& snapshot_root,
+  std::size_t index,
+  const std::filesystem::path& source_path) {
+  return snapshot_root / (snapshot_prefix(index) + source_path.filename().string());
+}
+
+std::vector<database_snapshot_target> make_database_snapshot_targets(
+  const std::vector<std::filesystem::path>& source_paths,
+  const std::filesystem::path& snapshot_root) {
+  std::vector<database_snapshot_target> targets;
+  targets.reserve(source_paths.size());
+  for (std::size_t index = 0; index < source_paths.size(); ++index) {
+    targets.push_back({.source_path = source_paths[index],
+      .snapshot_path = indexed_database_snapshot_path(snapshot_root, index, source_paths[index])});
+  }
+  return targets;
+}
+
+std::vector<database_snapshot_artifact> create_database_snapshots(
+  const std::vector<database_snapshot_target>& targets,
+  const database_snapshot_copy_options& options) {
+  std::vector<database_snapshot_artifact> artifacts;
+  for (const auto& target : targets) {
+    if (!target.snapshot_path.parent_path().empty()) {
+      std::filesystem::create_directories(target.snapshot_path.parent_path());
+    }
+    copy_file_with_optional_rate_limit(target.source_path, target.snapshot_path, options);
+    artifacts.push_back(
+      {.type = database_snapshot_artifact_type::database, .path = target.snapshot_path});
+
+    const auto wal_snapshot = database_sidecar_path(target.snapshot_path, "-wal");
+    if (copy_if_exists(database_sidecar_path(target.source_path, "-wal"), wal_snapshot, options)) {
+      artifacts.push_back({.type = database_snapshot_artifact_type::wal, .path = wal_snapshot});
+    }
+
+    const auto shm_snapshot = database_sidecar_path(target.snapshot_path, "-shm");
+    if (copy_if_exists(database_sidecar_path(target.source_path, "-shm"), shm_snapshot, options)) {
+      artifacts.push_back({.type = database_snapshot_artifact_type::shm, .path = shm_snapshot});
+    }
+
+    if (options.delay_after_database_ms > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(options.delay_after_database_ms));
+    }
+  }
+  return artifacts;
+}
+
+} // namespace ksana::core
