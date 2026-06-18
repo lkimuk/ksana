@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import html.parser
 import re
 import ssl
@@ -14,6 +15,14 @@ from pathlib import Path
 
 
 DEFAULT_SITE = "https://doc.weflow.top/"
+
+
+@dataclass(frozen=True)
+class Article:
+    id: str
+    title: str
+    subtitle: str
+    markdown: str
 
 
 class AssetParser(html.parser.HTMLParser):
@@ -72,8 +81,8 @@ def read_template_literal(source: str, start: int) -> tuple[str, int]:
     raise ValueError("unterminated template literal")
 
 
-def extract_markdown_articles(bundle: str) -> list[dict[str, str]]:
-    articles: list[dict[str, str]] = []
+def extract_markdown_articles(bundle: str) -> list[Article]:
+    articles: list[Article] = []
     pattern = re.compile(r"\b([A-Za-z_$][\w$]*)\s*=\s*`")
 
     for match in pattern.finditer(bundle):
@@ -86,13 +95,12 @@ def extract_markdown_articles(bundle: str) -> list[dict[str, str]]:
             continue
 
         articles.append(
-            {
-                "symbol": match.group(1),
-                "id": meta["id"],
-                "title": meta["title"],
-                "subtitle": meta.get("subtitle", ""),
-                "markdown": body.rstrip() + "\n",
-            }
+            Article(
+                id=meta["id"],
+                title=meta["title"],
+                subtitle=meta.get("subtitle", ""),
+                markdown=body.rstrip() + "\n",
+            )
         )
 
     return articles
@@ -139,7 +147,7 @@ def write_archive(
     insecure_tls: bool,
     html_text: str,
     bundle_text: str,
-    articles: list[dict[str, str]],
+    articles: list[Article],
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     assets_dir = output_dir / "assets"
@@ -164,11 +172,11 @@ def write_archive(
     ]
 
     for index, article in enumerate(articles, start=1):
-        file_name = f"{index:02d}-{slugify(article['id'])}.md"
+        file_name = f"{index:02d}-{slugify(article.id)}.md"
         path = output_dir / file_name
-        write_text_lf(path, article["markdown"])
-        subtitle = f" - {article['subtitle']}" if article["subtitle"] else ""
-        lines.append(f"{index}. [{article['title']}]({file_name}){subtitle}")
+        write_text_lf(path, article.markdown)
+        subtitle = f" - {article.subtitle}" if article.subtitle else ""
+        lines.append(f"{index}. [{article.title}]({file_name}){subtitle}")
 
     write_text_lf(output_dir / "README.md", "\n".join(lines) + "\n")
 
