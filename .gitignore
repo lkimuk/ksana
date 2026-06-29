@@ -44,6 +44,7 @@ build/
 Build/
 build-*/
 build_current/
+build_ui/
 
 # Temporary directory
 *tmp/

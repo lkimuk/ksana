@@ -1,0 +1,72 @@
+#ifndef KSANA_UI_DATABASE_CONTROLLER_H
+#define KSANA_UI_DATABASE_CONTROLLER_H
+
+#include "model/DatabaseListModel.h"
+
+#include <QFutureWatcher>
+#include <QObject>
+#include <QString>
+#include <QUrl>
+
+class DatabaseController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(DatabaseListModel* databaseModel READ databaseModel CONSTANT)
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool hasDatabases READ hasDatabases NOTIFY databasesChanged)
+    Q_PROPERTY(int accountCount READ accountCount NOTIFY databasesChanged)
+    Q_PROPERTY(int databaseCount READ databaseCount NOTIFY databasesChanged)
+    Q_PROPERTY(QString rootPath READ rootPath NOTIFY rootPathChanged)
+    Q_PROPERTY(QString defaultRootPath READ defaultRootPath CONSTANT)
+    Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+
+public:
+    struct DiscoveryResult {
+        QVector<DatabaseListEntry> entries;
+        QString rootPath;
+        QString error;
+        int accountCount = 0;
+    };
+
+    explicit DatabaseController(QObject* parent = nullptr);
+    ~DatabaseController() override;
+
+    [[nodiscard]] DatabaseListModel* databaseModel();
+    [[nodiscard]] bool busy() const noexcept;
+    [[nodiscard]] bool hasDatabases() const noexcept;
+    [[nodiscard]] int accountCount() const noexcept;
+    [[nodiscard]] int databaseCount() const noexcept;
+    [[nodiscard]] QString rootPath() const;
+    [[nodiscard]] QString defaultRootPath() const;
+    [[nodiscard]] QString status() const;
+
+    Q_INVOKABLE void discoverDefault();
+    Q_INVOKABLE void discoverFromRoot(const QString& rootPath);
+    Q_INVOKABLE void discoverFromUrl(const QUrl& rootUrl);
+    Q_INVOKABLE QStringList databasePaths() const;
+    Q_INVOKABLE QStringList databasePathsForStorage(const QString& storageName) const;
+    Q_INVOKABLE QString databasePathForRole(const QString& role) const;
+    Q_INVOKABLE QString attachRootForRole(const QString& role) const;
+    Q_INVOKABLE void clear();
+
+signals:
+    void busyChanged();
+    void databasesChanged();
+    void rootPathChanged();
+    void statusChanged();
+
+private:
+    void startDiscovery(QString rootPath);
+    void setBusy(bool busy);
+    void setStatus(QString status);
+    void finishDiscovery(DiscoveryResult result);
+    [[nodiscard]] const DatabaseListEntry* entryForRole(const QString& role) const;
+
+    DatabaseListModel databaseModel_;
+    QFutureWatcher<DiscoveryResult>* watcher_ = nullptr;
+    bool busy_ = false;
+    int accountCount_ = 0;
+    QString rootPath_;
+    QString status_;
+};
+
+#endif // KSANA_UI_DATABASE_CONTROLLER_H

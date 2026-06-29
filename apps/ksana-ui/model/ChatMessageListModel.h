@@ -1,0 +1,48 @@
+#ifndef KSANA_UI_CHAT_MESSAGE_LIST_MODEL_H
+#define KSANA_UI_CHAT_MESSAGE_LIST_MODEL_H
+
+#include <QAbstractListModel>
+#include <QVector>
+
+struct ChatMessageListEntry {
+    QString kind;
+    QString conversation;
+    QString sender;
+    QString displayName;
+    QString content;
+    QString sourceTable;
+    QString createTime;
+    bool outgoing = false;
+    bool group = false;
+};
+
+class ChatMessageListModel : public QAbstractListModel {
+    Q_OBJECT
+
+public:
+    enum Role {
+        KindRole = Qt::UserRole + 1,
+        ConversationRole,
+        SenderRole,
+        DisplayNameRole,
+        ContentRole,
+        SourceTableRole,
+        CreateTimeRole,
+        OutgoingRole,
+        GroupRole,
+    };
+
+    explicit ChatMessageListModel(QObject* parent = nullptr);
+
+    [[nodiscard]] int rowCount(const QModelIndex& parent = QModelIndex()) const override;
+    [[nodiscard]] QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
+    [[nodiscard]] QHash<int, QByteArray> roleNames() const override;
+
+    void setEntries(QVector<ChatMessageListEntry> entries);
+    void clear();
+
+private:
+    QVector<ChatMessageListEntry> entries_;
+};
+
+#endif // KSANA_UI_CHAT_MESSAGE_LIST_MODEL_H

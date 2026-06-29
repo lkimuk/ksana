@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.12)
+cmake_minimum_required(VERSION 3.21)
 
 file(READ "${CMAKE_SOURCE_DIR}/VERSION" PROJECT_VERSION_CONTENT)
 string(STRIP "${PROJECT_VERSION_CONTENT}" PROJECT_VERSION)
@@ -15,6 +15,11 @@ endif()
 
 add_subdirectory(src)
 add_subdirectory(examples)
+
+option(KSANA_BUILD_UI "Build the Qt/QML desktop UI" ON)
+if(KSANA_BUILD_UI)
+    add_subdirectory(apps/ksana-ui)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
