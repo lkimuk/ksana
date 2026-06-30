@@ -40,6 +40,8 @@ qt_add_executable(ksana-ui
     controller/MomentController.h
     model/ArtifactListModel.cpp
     model/ArtifactListModel.h
+    model/ChatConversationListModel.cpp
+    model/ChatConversationListModel.h
     model/ChatMessageListModel.cpp
     model/ChatMessageListModel.h
     model/DatabaseListModel.cpp

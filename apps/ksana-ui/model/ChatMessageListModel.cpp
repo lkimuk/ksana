@@ -27,6 +27,8 @@ QVariant ChatMessageListModel::data(const QModelIndex& index, int role) const
         return entry.kind;
     case ConversationRole:
         return entry.conversation;
+    case ConversationTitleRole:
+        return entry.conversationTitle;
     case SenderRole:
         return entry.sender;
     case DisplayNameRole:
@@ -49,6 +51,7 @@ QHash<int, QByteArray> ChatMessageListModel::roleNames() const
     return {
         {KindRole, "kind"},
         {ConversationRole, "conversation"},
+        {ConversationTitleRole, "conversationTitle"},
         {SenderRole, "sender"},
         {DisplayNameRole, "displayName"},
         {ContentRole, "content"},
@@ -69,4 +72,9 @@ void ChatMessageListModel::setEntries(QVector<ChatMessageListEntry> entries)
 void ChatMessageListModel::clear()
 {
     setEntries({});
+}
+
+const QVector<ChatMessageListEntry>& ChatMessageListModel::entries() const noexcept
+{
+    return entries_;
 }

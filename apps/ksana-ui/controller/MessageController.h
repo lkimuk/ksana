@@ -1,6 +1,7 @@
 #ifndef KSANA_UI_MESSAGE_CONTROLLER_H
 #define KSANA_UI_MESSAGE_CONTROLLER_H
 
+#include "model/ChatConversationListModel.h"
 #include "model/ChatMessageListModel.h"
 
 #include <QFutureWatcher>
@@ -9,6 +10,8 @@
 class MessageController : public QObject {
     Q_OBJECT
     Q_PROPERTY(ChatMessageListModel* messageModel READ messageModel CONSTANT)
+    Q_PROPERTY(ChatConversationListModel* conversationModel READ conversationModel CONSTANT)
+    Q_PROPERTY(ChatMessageListModel* threadMessageModel READ threadMessageModel CONSTANT)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString messageDbPath READ messageDbPath WRITE setMessageDbPath NOTIFY optionsChanged)
     Q_PROPERTY(QString contactsDbPath READ contactsDbPath WRITE setContactsDbPath NOTIFY optionsChanged)
@@ -18,6 +21,11 @@ class MessageController : public QObject {
     Q_PROPERTY(bool groupOnly READ groupOnly WRITE setGroupOnly NOTIFY optionsChanged)
     Q_PROPERTY(int limitPerTable READ limitPerTable WRITE setLimitPerTable NOTIFY optionsChanged)
     Q_PROPERTY(int exportedCount READ exportedCount NOTIFY summaryChanged)
+    Q_PROPERTY(int conversationCount READ conversationCount NOTIFY summaryChanged)
+    Q_PROPERTY(QString selectedConversationId READ selectedConversationId NOTIFY conversationChanged)
+    Q_PROPERTY(QString selectedConversationTitle READ selectedConversationTitle NOTIFY conversationChanged)
+    Q_PROPERTY(bool selectedConversationGroup READ selectedConversationGroup NOTIFY conversationChanged)
+    Q_PROPERTY(int selectedConversationMessageCount READ selectedConversationMessageCount NOTIFY conversationChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
 
 public:
@@ -25,6 +33,8 @@ public:
     ~MessageController() override;
 
     [[nodiscard]] ChatMessageListModel* messageModel();
+    [[nodiscard]] ChatConversationListModel* conversationModel();
+    [[nodiscard]] ChatMessageListModel* threadMessageModel();
     [[nodiscard]] bool busy() const noexcept;
     [[nodiscard]] QString messageDbPath() const;
     [[nodiscard]] QString contactsDbPath() const;
@@ -34,6 +44,11 @@ public:
     [[nodiscard]] bool groupOnly() const noexcept;
     [[nodiscard]] int limitPerTable() const noexcept;
     [[nodiscard]] int exportedCount() const noexcept;
+    [[nodiscard]] int conversationCount() const noexcept;
+    [[nodiscard]] QString selectedConversationId() const;
+    [[nodiscard]] QString selectedConversationTitle() const;
+    [[nodiscard]] bool selectedConversationGroup() const noexcept;
+    [[nodiscard]] int selectedConversationMessageCount() const noexcept;
     [[nodiscard]] QString status() const;
 
     void setMessageDbPath(const QString& value);
@@ -45,6 +60,7 @@ public:
     void setLimitPerTable(int value);
 
     Q_INVOKABLE void loadMessages();
+    Q_INVOKABLE void selectConversation(const QString& conversationId);
     Q_INVOKABLE void clear();
 
     struct Request {
@@ -53,27 +69,33 @@ public:
         QString headImagesDbPath;
         QString avatarOutputDir;
         QString selfUsername;
-        bool groupOnly = true;
+        bool groupOnly = false;
         int limitPerTable = 100;
     };
 
     struct Result {
         QVector<ChatMessageListEntry> entries;
         QString status;
+        int outgoingCount = 0;
     };
 
 signals:
     void busyChanged();
     void optionsChanged();
     void summaryChanged();
+    void conversationChanged();
     void statusChanged();
 
 private:
     void setBusy(bool value);
     void setStatus(QString status);
+    void rebuildConversations();
+    void updateThreadMessages();
     void finish(Result result);
 
     ChatMessageListModel messageModel_;
+    ChatConversationListModel conversationModel_;
+    ChatMessageListModel threadMessageModel_;
     QFutureWatcher<Result>* watcher_ = nullptr;
     bool busy_ = false;
     QString messageDbPath_;
@@ -81,9 +103,13 @@ private:
     QString headImagesDbPath_;
     QString avatarOutputDir_;
     QString selfUsername_;
-    bool groupOnly_ = true;
+    bool groupOnly_ = false;
     int limitPerTable_ = 100;
     int exportedCount_ = 0;
+    QString selectedConversationId_;
+    QString selectedConversationTitle_;
+    bool selectedConversationGroup_ = false;
+    int selectedConversationMessageCount_ = 0;
     QString status_ = QStringLiteral("Ready");
 };
 

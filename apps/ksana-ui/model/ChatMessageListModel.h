@@ -7,6 +7,7 @@
 struct ChatMessageListEntry {
     QString kind;
     QString conversation;
+    QString conversationTitle;
     QString sender;
     QString displayName;
     QString content;
@@ -23,6 +24,7 @@ public:
     enum Role {
         KindRole = Qt::UserRole + 1,
         ConversationRole,
+        ConversationTitleRole,
         SenderRole,
         DisplayNameRole,
         ContentRole,
@@ -40,6 +42,8 @@ public:
 
     void setEntries(QVector<ChatMessageListEntry> entries);
     void clear();
+
+    [[nodiscard]] const QVector<ChatMessageListEntry>& entries() const noexcept;
 
 private:
     QVector<ChatMessageListEntry> entries_;

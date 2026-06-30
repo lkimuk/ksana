@@ -6,127 +6,399 @@ Item {
     id: root
 
     property var momentController
+    property var databaseController
     property var decryptionController
+    property bool active: false
+    property bool autoUseArtifactsAfterDecrypt: false
+    property bool autoPrepareAttempted: false
+    property bool existingArtifactsChecked: false
 
-    function useDecryptedArtifacts() {
-        if (!root.momentController || !root.decryptionController) {
-            return
-        }
-        const snsPath = root.decryptionController.artifactPathForRole("moments")
-        if (snsPath.length > 0) {
-            root.momentController.snsDbPath = snsPath
+    readonly property bool hasDecryptedArtifacts: decryptionController !== null
+                                               && decryptionController !== undefined
+                                               && decryptionController.hasDecryptedSqlites
+    readonly property bool hasDatabaseController: databaseController !== null && databaseController !== undefined
+    readonly property bool hasDiscoveredDatabases: hasDatabaseController && databaseController.databaseCount > 0
+    readonly property bool decryptionBusy: decryptionController !== null
+                                           && decryptionController !== undefined
+                                           && decryptionController.busy
+    readonly property bool hasSnsPath: momentController !== null
+                                  && momentController !== undefined
+                                  && momentController.snsDbPath.length > 0
+    readonly property int postCount: momentController ? momentController.postCount : 0
+
+    signal openViewRequested(string view)
+
+    onActiveChanged: {
+        if (active) {
+            root.ensureMomentsReady()
         }
     }
 
-    Rectangle { anchors.fill: parent; color: "#141416" }
+    Component.onCompleted: {
+        if (root.active) {
+            root.ensureMomentsReady()
+        }
+    }
+
+    function ensureMomentsReady() {
+        if (!root.active || !root.momentController || root.momentController.busy) {
+            return
+        }
+        if (root.hasSnsPath) {
+            if (root.momentController.status === "Ready") {
+                root.momentController.loadMoments()
+            }
+            return
+        }
+        if (root.hasDecryptedArtifacts && root.useDecryptedArtifacts(true)) {
+            return
+        }
+        if (root.hasDiscoveredDatabases && !root.existingArtifactsChecked && root.decryptionController) {
+            root.existingArtifactsChecked = true
+            if (root.decryptionController.loadExistingArtifacts(root.databaseController.databasePaths())
+                && root.useDecryptedArtifacts(true)) {
+                return
+            }
+        }
+        if (root.hasDiscoveredDatabases && !root.decryptionBusy && !root.autoPrepareAttempted) {
+            root.decryptDiscoveredFromMoments()
+        }
+    }
+
+    function useDecryptedArtifacts(autoLoad) {
+        if (!root.momentController || !root.decryptionController) {
+            return false
+        }
+        const snsPath = root.decryptionController.artifactPathForRole("moments")
+        if (snsPath.length <= 0) {
+            return false
+        }
+        root.momentController.snsDbPath = snsPath
+        if (autoLoad && !root.momentController.busy) {
+            root.momentController.loadMoments()
+        }
+        return true
+    }
+
+    function decryptDiscoveredFromMoments() {
+        if (!root.hasDiscoveredDatabases || !root.decryptionController || root.decryptionController.busy) {
+            root.openViewRequested("decrypt")
+            return
+        }
+        root.autoPrepareAttempted = true
+        root.autoUseArtifactsAfterDecrypt = true
+        root.decryptionController.decryptDatabases(root.databaseController.databasePaths())
+    }
+
+    function refreshMoments() {
+        root.autoPrepareAttempted = false
+        root.existingArtifactsChecked = false
+        if (root.momentController) {
+            root.momentController.clear()
+        }
+        if (root.hasDecryptedArtifacts && root.useDecryptedArtifacts(true)) {
+            return
+        }
+        if (root.decryptionController
+            && root.hasDatabaseController
+            && root.decryptionController.loadExistingArtifacts(root.databaseController.databasePaths())
+            && root.useDecryptedArtifacts(true)) {
+            return
+        }
+        root.decryptDiscoveredFromMoments()
+    }
+
+    Connections {
+        target: root.decryptionController
+        function onSummaryChanged() {
+            if (!root.autoUseArtifactsAfterDecrypt || !root.decryptionController || root.decryptionController.busy) {
+                return
+            }
+            root.autoUseArtifactsAfterDecrypt = false
+            if (!root.useDecryptedArtifacts(true) && root.hasDiscoveredDatabases && !root.autoPrepareAttempted) {
+                root.decryptDiscoveredFromMoments()
+            }
+        }
+    }
+
+    Connections {
+        target: root.databaseController
+        function onDatabasesChanged() {
+            if (root.active) {
+                root.ensureMomentsReady()
+            }
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: "#141416"
+    }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 24
-        spacing: 16
+        anchors.margins: 18
+        spacing: 12
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.preferredHeight: 44
+            spacing: 10
+
             ColumnLayout {
                 Layout.fillWidth: true
-                Text { text: "Moments"; color: "#f3f0e8"; font.pixelSize: 24; font.weight: Font.DemiBold }
-                Text { text: "Read decrypted sns sqlite and download timeline media"; color: "#aaa6b4"; font.pixelSize: 12 }
+                spacing: 2
+
+                Text {
+                    text: "Moments"
+                    color: "#f3f0e8"
+                    font.pixelSize: 19
+                    font.weight: Font.DemiBold
+                }
+
+                Text {
+                    text: root.momentController && root.momentController.busy
+                          ? root.momentController.status
+                          : root.decryptionBusy && root.decryptionController
+                            ? root.decryptionController.status
+                            : root.postCount > 0
+                              ? root.postCount + " posts"
+                              : root.momentController ? root.momentController.status : ""
+                    color: "#aaa6b4"
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
             }
-            PrimaryButton {
-                text: "Use artifacts"
-                iconSource: "qrc:/icons/archive.svg"
-                secondary: true
+
+            IconButton {
+                iconSource: "qrc:/icons/refresh.svg"
+                ToolTip.text: "Refresh moments"
+                ToolTip.visible: hovered
+                enabled: root.decryptionController !== null && root.decryptionController !== undefined
+                         && !root.decryptionBusy
+                         && root.hasDiscoveredDatabases
+                onClicked: root.refreshMoments()
+            }
+
+            IconButton {
+                visible: !root.hasDecryptedArtifacts && !root.decryptionBusy
+                iconSource: "qrc:/icons/shield.svg"
+                ToolTip.text: "Decrypt sns database"
+                ToolTip.visible: hovered
                 enabled: root.momentController !== null && root.momentController !== undefined
                          && root.decryptionController !== null && root.decryptionController !== undefined
-                         && root.decryptionController.hasDecryptedSqlites
-                onClicked: root.useDecryptedArtifacts()
+                         && root.hasDiscoveredDatabases
+                onClicked: root.decryptDiscoveredFromMoments()
             }
-            PrimaryButton {
-                text: root.momentController && root.momentController.busy ? "Working" : "Load"
+
+            IconButton {
+                visible: root.hasSnsPath
                 iconSource: "qrc:/icons/moments.svg"
-                enabled: root.momentController !== null && root.momentController !== undefined && !root.momentController.busy
+                ToolTip.text: "Load moments"
+                ToolTip.visible: hovered
+                enabled: root.momentController !== null && root.momentController !== undefined
+                         && !root.momentController.busy
+                         && root.hasSnsPath
                 onClicked: root.momentController.loadMoments()
             }
-            PrimaryButton {
-                text: "Download media"
+
+            IconButton {
+                visible: root.postCount > 0
                 iconSource: "qrc:/icons/folder-open.svg"
-                secondary: true
+                ToolTip.text: "Download media"
+                ToolTip.visible: hovered
                 enabled: root.momentController !== null && root.momentController !== undefined
-                         && !root.momentController.busy && root.momentController.postCount > 0
+                         && !root.momentController.busy
+                         && root.postCount > 0
                 onClicked: root.momentController.downloadMedia()
             }
         }
 
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 12
-            WorkflowField { label: "sns.db.sqlite"; value: root.momentController ? root.momentController.snsDbPath : ""; pickerMode: "file"; onValueEdited: root.momentController.snsDbPath = value }
-            WorkflowField { label: "media output directory"; value: root.momentController ? root.momentController.mediaOutputDir : ""; pickerMode: "folder"; onValueEdited: root.momentController.mediaOutputDir = value }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 14
-            CheckBox { text: "thumbs"; checked: root.momentController ? root.momentController.includeThumbnails : true; onToggled: root.momentController.includeThumbnails = checked }
-            CheckBox { text: "live videos"; checked: root.momentController ? root.momentController.includeLiveVideos : true; onToggled: root.momentController.includeLiveVideos = checked }
-            CheckBox { text: "HTTP fallback"; checked: root.momentController ? root.momentController.allowHttpFallback : true; onToggled: root.momentController.allowHttpFallback = checked }
-            Text { text: "limit"; color: "#aaa6b4"; font.pixelSize: 12 }
-            SpinBox { from: 1; to: 1000; value: root.momentController ? root.momentController.limit : 50; onValueModified: root.momentController.limit = value }
-            Item { Layout.fillWidth: true }
-            Text { text: root.momentController ? root.momentController.status : ""; color: "#aaa6b4"; font.pixelSize: 12 }
-        }
-
-        RowLayout {
+        Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 18
+            color: "#202024"
+            radius: 8
+            clip: true
 
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                radius: 8
-                color: "#202024"
-                border.color: "#3b3a42"
+            RowLayout {
+                anchors.fill: parent
+                spacing: 0
+
                 ListView {
                     id: momentList
-                    anchors.fill: parent
-                    anchors.margins: 12
+
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
                     clip: true
-                    spacing: 6
+                    spacing: 10
+                    topMargin: 12
+                    bottomMargin: 14
+                    leftMargin: 12
+                    rightMargin: 12
+                    boundsBehavior: Flickable.StopAtBounds
                     model: root.momentController ? root.momentController.momentModel : null
+
                     delegate: Rectangle {
-                        width: momentList.width
-                        height: 72
-                        radius: 7
-                        color: "#222127"
-                        border.color: "#34323b"
+                        width: momentList.width - momentList.leftMargin - momentList.rightMargin
+                        height: Math.max(88, contentColumn.implicitHeight + 22)
+                        radius: 8
+                        color: "#28272d"
+
                         ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: 10
-                            spacing: 4
+                            id: contentColumn
+
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 11
+                            spacing: 7
+
                             RowLayout {
                                 Layout.fillWidth: true
-                                Text { text: model.nickname.length > 0 ? model.nickname : model.username; color: "#f3f0e8"; font.pixelSize: 12; font.weight: Font.DemiBold; Layout.fillWidth: true; elide: Text.ElideRight }
-                                Text { text: model.createTime; color: "#8c8794"; font.pixelSize: 11 }
+                                spacing: 10
+
+                                Rectangle {
+                                    Layout.preferredWidth: 34
+                                    Layout.preferredHeight: 34
+                                    radius: 17
+                                    color: "#303033"
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: model.nickname.length > 0
+                                              ? model.nickname.charAt(0).toUpperCase()
+                                              : model.username.length > 0 ? model.username.charAt(0).toUpperCase() : "#"
+                                        color: "#f3f0e8"
+                                        font.pixelSize: 14
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Text {
+                                        text: model.nickname.length > 0 ? model.nickname : model.username
+                                        color: "#f3f0e8"
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+
+                                    Text {
+                                        text: model.location.length > 0
+                                              ? model.createTime + " · " + model.location
+                                              : model.createTime
+                                        color: "#8d8995"
+                                        font.pixelSize: 10
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                }
                             }
-                            Text { text: model.content; color: "#cfcad8"; font.pixelSize: 12; elide: Text.ElideRight; Layout.fillWidth: true }
-                            Text { text: "media " + model.mediaCount + " · likes " + model.likeCount + " · comments " + model.commentCount; color: "#96919f"; font.pixelSize: 11 }
+
+                            Text {
+                                text: model.content.length > 0 ? model.content : "[无文字内容]"
+                                color: "#d8d3df"
+                                font.pixelSize: 13
+                                lineHeight: 1.18
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 5
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+
+                            Text {
+                                text: "media " + model.mediaCount + " · likes " + model.likeCount + " · comments " + model.commentCount
+                                color: "#96919f"
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+
+                    EmptyStatePanel {
+                        visible: momentList.count === 0
+                        title: root.momentController && root.momentController.busy
+                               ? "Loading moments"
+                               : root.decryptionBusy
+                                 ? "Decrypting sns database"
+                                 : !root.hasDecryptedArtifacts && !root.hasSnsPath
+                                   ? "Preparing Moments"
+                                   : root.hasSnsPath ? "No moments loaded" : "No sns sqlite"
+                        detail: root.decryptionBusy
+                                ? (root.decryptionController ? root.decryptionController.status : "")
+                                : !root.hasDecryptedArtifacts && !root.hasSnsPath
+                                  ? (root.hasDiscoveredDatabases
+                                     ? "Using cached sqlite first, then decrypting only when needed."
+                                     : "Discover WeChat databases first.")
+                                  : root.momentController ? root.momentController.status : ""
+                        actionText: !root.hasSnsPath
+                                    ? (root.hasDiscoveredDatabases ? (root.decryptionBusy ? "Decrypting" : "Decrypt now") : "Open decrypt")
+                                    : root.momentController && !root.momentController.busy ? "Load moments" : ""
+                        actionIcon: !root.hasSnsPath ? "qrc:/icons/shield.svg" : "qrc:/icons/moments.svg"
+                        actionEnabled: !root.decryptionBusy
+                        onActionRequested: {
+                            if (!root.hasSnsPath) {
+                                root.hasDiscoveredDatabases ? root.decryptDiscoveredFromMoments()
+                                                            : root.openViewRequested("decrypt")
+                            } else if (root.momentController) {
+                                root.momentController.loadMoments()
+                            }
                         }
                     }
                 }
-            }
 
-            Rectangle {
-                Layout.preferredWidth: 360
-                Layout.fillHeight: true
-                radius: 8
-                color: "#202024"
-                border.color: "#3b3a42"
-                ArtifactListView {
-                    anchors.fill: parent
-                    anchors.margins: 12
-                    model: root.momentController ? root.momentController.mediaModel : null
-                    emptyText: "No media downloads yet"
+                Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.fillHeight: true
+                    color: "#2c2b32"
+                }
+
+                Rectangle {
+                    Layout.preferredWidth: 330
+                    Layout.fillHeight: true
+                    color: "#1a1a1e"
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        spacing: 0
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 52
+                            Layout.leftMargin: 14
+                            Layout.rightMargin: 12
+                            spacing: 8
+
+                            Text {
+                                text: "Media"
+                                color: "#f3f0e8"
+                                font.pixelSize: 14
+                                font.weight: Font.DemiBold
+                                Layout.fillWidth: true
+                            }
+
+                            Text {
+                                text: root.postCount > 0 ? "posts " + root.postCount : ""
+                                color: "#8d8995"
+                                font.pixelSize: 10
+                            }
+                        }
+
+                        ArtifactListView {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.margins: 12
+                            model: root.momentController ? root.momentController.mediaModel : null
+                            emptyText: root.postCount > 0 ? "Click download media" : "No media downloads yet"
+                        }
+                    }
                 }
             }
         }
