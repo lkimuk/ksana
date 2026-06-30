@@ -6,90 +6,212 @@ Rectangle {
     id: root
 
     property string activeView: "overview"
+    property bool collapsed: false
+    readonly property int expandedWidth: 248
+    readonly property int collapsedWidth: 56
     signal viewRequested(string view)
 
-    color: "#18181b"
-    border.color: "#2c2b32"
-    border.width: 0
+    color: "#444341"
+
+    Rectangle {
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.topMargin: 40
+        width: 1
+        color: "#444341"
+        z: 2
+    }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 14
-        spacing: 14
+        spacing: 0
 
-        ColumnLayout {
-            spacing: 5
+        Item {
             Layout.fillWidth: true
+            Layout.preferredHeight: 40
 
-            Text {
-                text: "WORKSPACE"
-                color: "#8d8997"
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
-                Layout.fillWidth: true
-            }
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: root.collapsed ? 0 : 22
+                anchors.rightMargin: root.collapsed ? 0 : 20
+                spacing: 10
 
-            SidebarItem {
-                text: "Overview"
-                iconSource: "qrc:/icons/activity.svg"
-                active: root.activeView === "overview"
-                onClicked: root.viewRequested("overview")
-            }
-            SidebarItem {
-                text: "Databases"
-                iconSource: "qrc:/icons/database.svg"
-                active: root.activeView === "databases"
-                onClicked: root.viewRequested("databases")
-            }
-            SidebarItem {
-                text: "Decrypt"
-                iconSource: "qrc:/icons/shield.svg"
-                active: root.activeView === "decrypt"
-                onClicked: root.viewRequested("decrypt")
+                Item {
+                    Layout.preferredWidth: root.collapsed ? root.collapsedWidth : 24
+                    Layout.fillHeight: true
+                    Layout.alignment: Qt.AlignVCenter
+
+                    Image {
+                        visible: !root.collapsed
+                        anchors.centerIn: parent
+                        source: "qrc:/icons/nav-brand.svg"
+                        sourceSize.width: 16
+                        sourceSize.height: 16
+                        width: 16
+                        height: 16
+                    }
+
+                    SidebarToggleButton {
+                        visible: root.collapsed
+                        framed: false
+                        anchors.centerIn: parent
+                        onClicked: root.collapsed = false
+                    }
+                }
+
+                Text {
+                    visible: !root.collapsed
+                    text: "Ksana"
+                    color: "#f3f0e8"
+                    font.pixelSize: 14
+                    font.weight: Font.Bold
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                }
+
+                SidebarToggleButton {
+                    visible: !root.collapsed
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
+                    framed: false
+                    onClicked: root.collapsed = true
+                }
             }
         }
 
         ColumnLayout {
-            spacing: 5
             Layout.fillWidth: true
+            spacing: 0
 
-            Text {
-                text: "EXPORT"
-                color: "#8d8997"
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
-                Layout.fillWidth: true
+            SidebarItem {
+                text: "Overview"
+                iconSource: "qrc:/icons/nav-shield.svg"
+                collapsed: root.collapsed
+                active: root.activeView === "overview"
+                onClicked: root.viewRequested("overview")
             }
 
             SidebarItem {
-                text: "Messages"
-                iconSource: "qrc:/icons/message.svg"
-                active: root.activeView === "messages"
+                text: "密钥解密"
+                iconSource: "qrc:/icons/nav-activity.svg"
+                collapsed: root.collapsed
+                active: root.activeView === "decrypt"
+                onClicked: root.viewRequested("decrypt")
+            }
+
+            SidebarItem {
+                text: "消息"
+                iconSource: "qrc:/icons/nav-message.svg"
+                collapsed: root.collapsed
                 onClicked: root.viewRequested("messages")
+                active: root.activeView === "messages"
             }
+
             SidebarItem {
-                text: "Moments"
-                iconSource: "qrc:/icons/moments.svg"
+                text: "朋友圈"
+                iconSource: "qrc:/icons/nav-moments.svg"
+                collapsed: root.collapsed
                 active: root.activeView === "moments"
                 onClicked: root.viewRequested("moments")
             }
-            SidebarItem {
-                text: "Images"
-                iconSource: "qrc:/icons/image.svg"
-                active: root.activeView === "images"
-                onClicked: root.viewRequested("images")
-            }
+
         }
 
         Item {
             Layout.fillHeight: true
         }
 
-        SidebarItem {
-            text: "Settings"
-            iconSource: "qrc:/icons/settings.svg"
-            active: root.activeView === "settings"
-            onClicked: root.viewRequested("settings")
+        Item {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 56
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                height: 1
+                color: "#565451"
+            }
+
+            SidebarItem {
+                anchors.fill: parent
+                text: "设置"
+                iconSource: "qrc:/icons/nav-settings.svg"
+                collapsed: root.collapsed
+                active: root.activeView === "settings"
+                showChevron: !root.collapsed
+                onClicked: root.viewRequested("settings")
+            }
         }
+    }
+
+    component SidebarToggleButton: Rectangle {
+        id: toggleButton
+
+        property bool framed: true
+        signal clicked()
+
+        implicitWidth: 24
+        implicitHeight: 24
+        radius: 5
+        color: toggleMouse.containsMouse ? "#53514e" : "transparent"
+        border.width: framed ? 1 : 0
+        border.color: "#686561"
+
+        SidebarToggleGlyph {
+            anchors.centerIn: parent
+            strokeColor: "#d8d3ca"
+        }
+
+        MouseArea {
+            id: toggleMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: toggleButton.clicked()
+        }
+    }
+
+    component SidebarToggleGlyph: Canvas {
+        id: glyph
+
+        property color strokeColor: "#6b778c"
+
+        width: 16
+        height: 16
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            ctx.strokeStyle = strokeColor
+            ctx.lineWidth = 1.6
+            ctx.lineCap = "round"
+            ctx.lineJoin = "round"
+
+            const x = 3.2
+            const y = 2.6
+            const w = 9.8
+            const h = 10.8
+            const r = 2.0
+
+            ctx.beginPath()
+            ctx.moveTo(x + r, y)
+            ctx.lineTo(x + w - r, y)
+            ctx.quadraticCurveTo(x + w, y, x + w, y + r)
+            ctx.lineTo(x + w, y + h - r)
+            ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h)
+            ctx.lineTo(x + r, y + h)
+            ctx.quadraticCurveTo(x, y + h, x, y + h - r)
+            ctx.lineTo(x, y + r)
+            ctx.quadraticCurveTo(x, y, x + r, y)
+            ctx.stroke()
+
+            ctx.beginPath()
+            ctx.moveTo(x + 3.5, y + 0.8)
+            ctx.lineTo(x + 3.5, y + h - 0.8)
+            ctx.stroke()
+        }
+
+        onStrokeColorChanged: requestPaint()
     }
 }

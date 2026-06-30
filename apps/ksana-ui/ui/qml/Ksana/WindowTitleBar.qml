@@ -7,16 +7,21 @@ Rectangle {
     id: root
 
     property Window targetWindow
-    property string title: "Ksana"
-    property string subtitle: ""
     readonly property bool maximized: targetWindow ? windowChrome.isMaximized(targetWindow) : false
 
     signal systemMenuRequested(point globalPosition)
 
-    height: 46
-    color: "#101012"
-    border.color: "#2c2b32"
-    border.width: 0
+    implicitHeight: 40
+    color: "#444341"
+
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 1
+        color: "#444341"
+        z: 2
+    }
 
     MouseArea {
         anchors.fill: parent
@@ -43,62 +48,97 @@ Rectangle {
         }
     }
 
-    RowLayout {
-        anchors.fill: parent
-        anchors.leftMargin: 14
-        anchors.rightMargin: 8
-        spacing: 12
+    Row {
+        id: windowButtons
 
-        Rectangle {
-            Layout.preferredWidth: 22
-            Layout.preferredHeight: 22
-            radius: 5
-            color: "#d29a45"
-            Image {
-                anchors.centerIn: parent
-                width: 14
-                height: 14
-                source: "qrc:/icons/shield.svg"
+        anchors.top: parent.top
+        anchors.right: parent.right
+        width: 144
+        height: parent.height
+        spacing: 0
+
+        WindowControlButton {
+            height: parent.height
+            buttonType: "minimize"
+            description: "Minimize"
+            onClicked: {
+                if (root.targetWindow) {
+                    root.targetWindow.showMinimized()
+                }
             }
         }
 
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 0
-
-            Text {
-                text: root.title
-                color: "#f3f0e8"
-                font.pixelSize: 13
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
-
-            Text {
-                text: root.subtitle
-                color: "#a49faa"
-                font.pixelSize: 11
-                elide: Text.ElideMiddle
-                visible: text.length > 0
-                Layout.fillWidth: true
+        WindowControlButton {
+            height: parent.height
+            buttonType: root.maximized ? "restore" : "maximize"
+            description: root.maximized ? "Restore" : "Maximize"
+            onClicked: {
+                if (!root.targetWindow) {
+                    return
+                }
+                if (root.targetWindow.visibility === Window.Maximized) {
+                    root.targetWindow.showNormal()
+                } else {
+                    root.targetWindow.showMaximized()
+                }
             }
         }
 
-        IconButton {
-            iconSource: "qrc:/icons/minus.svg"
-            ToolTip.text: "Minimize"
-            ToolTip.visible: hovered
-            onClicked: root.targetWindow.showMinimized()
+        WindowControlButton {
+            height: parent.height
+            buttonType: "close"
+            description: "Close"
+            onClicked: {
+                if (root.targetWindow) {
+                    root.targetWindow.close()
+                }
+            }
+        }
+    }
+
+    component WindowControlButton: ToolButton {
+        id: control
+
+        property string buttonType: "minimize"
+        property string description: ""
+        readonly property string iconGlyph: {
+            if (buttonType === "minimize") {
+                return "\uE921"
+            }
+            if (buttonType === "maximize") {
+                return "\uE922"
+            }
+            if (buttonType === "restore") {
+                return "\uE923"
+            }
+            return "\uE8BB"
+        }
+        readonly property bool closeButton: buttonType === "close"
+
+        implicitWidth: 48
+        implicitHeight: 40
+        padding: 0
+        hoverEnabled: true
+        ToolTip.text: description
+        ToolTip.visible: hovered
+
+        background: Rectangle {
+            radius: 0
+            color: control.down
+                   ? (control.closeButton ? "#a82215" : "#55524e")
+                   : control.hovered
+                     ? (control.closeButton ? "#c42b1c" : "#504e4b")
+                     : "transparent"
         }
 
-        IconButton {
-            iconSource: "qrc:/icons/x.svg"
-            hoverColor: "#4a2929"
-            pressColor: "#603030"
-            ToolTip.text: "Close"
-            ToolTip.visible: hovered
-            onClicked: root.targetWindow.close()
+        contentItem: Text {
+            text: control.iconGlyph
+            color: control.closeButton && control.hovered ? "#ffffff" : "#f3f0e8"
+            font.family: "Segoe MDL2 Assets"
+            font.pixelSize: 10
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            renderType: Text.NativeRendering
         }
     }
 }

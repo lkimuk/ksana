@@ -39,31 +39,31 @@ Item {
                     label: "decrypt output"
                     value: root.decryptionController ? root.decryptionController.outputDir : ""
                     pickerMode: "folder"
-                    onValueEdited: root.decryptionController.outputDir = value
+                    onValueEdited: function(value) { root.decryptionController.outputDir = value }
                 }
                 WorkflowField {
                     label: "snapshot output"
                     value: root.decryptionController ? root.decryptionController.snapshotDir : ""
                     pickerMode: "folder"
-                    onValueEdited: root.decryptionController.snapshotDir = value
+                    onValueEdited: function(value) { root.decryptionController.snapshotDir = value }
                 }
                 WorkflowField {
                     label: "avatar output"
                     value: root.messageController ? root.messageController.avatarOutputDir : ""
                     pickerMode: "folder"
-                    onValueEdited: root.messageController.avatarOutputDir = value
+                    onValueEdited: function(value) { root.messageController.avatarOutputDir = value }
                 }
                 WorkflowField {
                     label: "moment media output"
                     value: root.momentController ? root.momentController.mediaOutputDir : ""
                     pickerMode: "folder"
-                    onValueEdited: root.momentController.mediaOutputDir = value
+                    onValueEdited: function(value) { root.momentController.mediaOutputDir = value }
                 }
                 WorkflowField {
                     label: "image recovery output"
                     value: root.imageRecoveryController ? root.imageRecoveryController.outputDir : ""
                     pickerMode: "folder"
-                    onValueEdited: root.imageRecoveryController.outputDir = value
+                    onValueEdited: function(value) { root.imageRecoveryController.outputDir = value }
                 }
 
                 Item { Layout.fillHeight: true }

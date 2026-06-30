@@ -64,15 +64,15 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
-            WorkflowField { label: "message_resource.db.sqlite"; value: root.imageRecoveryController ? root.imageRecoveryController.messageResourceDbPath : ""; pickerMode: "file"; onValueEdited: root.imageRecoveryController.messageResourceDbPath = value }
-            WorkflowField { label: "msg/attach root"; value: root.imageRecoveryController ? root.imageRecoveryController.attachRoot : ""; pickerMode: "folder"; onValueEdited: root.imageRecoveryController.attachRoot = value }
+            WorkflowField { label: "message_resource.db.sqlite"; value: root.imageRecoveryController ? root.imageRecoveryController.messageResourceDbPath : ""; pickerMode: "file"; onValueEdited: function(value) { root.imageRecoveryController.messageResourceDbPath = value } }
+            WorkflowField { label: "msg/attach root"; value: root.imageRecoveryController ? root.imageRecoveryController.attachRoot : ""; pickerMode: "folder"; onValueEdited: function(value) { root.imageRecoveryController.attachRoot = value } }
         }
 
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
-            WorkflowField { label: "output directory"; value: root.imageRecoveryController ? root.imageRecoveryController.outputDir : ""; pickerMode: "folder"; onValueEdited: root.imageRecoveryController.outputDir = value }
-            WorkflowField { label: "V2 AES key"; value: root.imageRecoveryController ? root.imageRecoveryController.v2AesKey : ""; placeholder: "16 ascii or 32 hex"; onValueEdited: root.imageRecoveryController.v2AesKey = value }
+            WorkflowField { label: "output directory"; value: root.imageRecoveryController ? root.imageRecoveryController.outputDir : ""; pickerMode: "folder"; onValueEdited: function(value) { root.imageRecoveryController.outputDir = value } }
+            WorkflowField { label: "V2 AES key"; value: root.imageRecoveryController ? root.imageRecoveryController.v2AesKey : ""; placeholder: "16 ascii or 32 hex"; onValueEdited: function(value) { root.imageRecoveryController.v2AesKey = value } }
         }
 
         RowLayout {

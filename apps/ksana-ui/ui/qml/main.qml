@@ -47,40 +47,38 @@ ApplicationWindow {
         readonly property var images: imageRecoveryController
     }
 
-    footer: K.StatusBar {
-        status: controllers.database.status
-        version: appVersion
-    }
-
-    ColumnLayout {
+    RowLayout {
         anchors.fill: parent
         spacing: 0
 
-        K.WindowTitleBar {
-            id: titleBar
-            Layout.fillWidth: true
-            targetWindow: mainWindow
-            title: "Ksana"
-            subtitle: controllers.database.rootPath.length > 0
-                      ? controllers.database.rootPath
-                      : "WeChat data workspace"
-            onSystemMenuRequested: function(globalPosition) {
-                windowChrome.showSystemMenu(mainWindow, globalPosition)
+        K.Sidebar {
+            id: sidebar
+            Layout.fillHeight: true
+            Layout.preferredWidth: collapsed ? collapsedWidth : expandedWidth
+            activeView: mainWindow.activeView
+            onViewRequested: function(view) {
+                mainWindow.activeView = view
+            }
+
+            Behavior on Layout.preferredWidth {
+                NumberAnimation {
+                    duration: 180
+                    easing.type: Easing.OutCubic
+                }
             }
         }
 
-        RowLayout {
+        ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
 
-            K.Sidebar {
-                id: sidebar
-                Layout.fillHeight: true
-                Layout.preferredWidth: 220
-                activeView: mainWindow.activeView
-                onViewRequested: function(view) {
-                    mainWindow.activeView = view
+            K.WindowTitleBar {
+                id: titleBar
+                Layout.fillWidth: true
+                targetWindow: mainWindow
+                onSystemMenuRequested: function(globalPosition) {
+                    windowChrome.showSystemMenu(mainWindow, globalPosition)
                 }
             }
 
@@ -100,20 +98,6 @@ ApplicationWindow {
                     }
                 }
 
-                K.DatabasePage {
-                    anchors.fill: parent
-                    visible: activeView === "databases"
-                    databaseController: controllers.database
-                    onChooseRootRequested: rootFolderDialog.open()
-                    onRefreshRequested: {
-                        if (controllers.database.rootPath.length > 0) {
-                            controllers.database.discoverFromRoot(controllers.database.rootPath)
-                        } else {
-                            controllers.database.discoverDefault()
-                        }
-                    }
-                }
-
                 K.DecryptionPage {
                     anchors.fill: parent
                     visible: activeView === "decrypt"
@@ -124,23 +108,25 @@ ApplicationWindow {
                 K.MessagesPage {
                     anchors.fill: parent
                     visible: activeView === "messages"
+                    active: activeView === "messages"
+                    databaseController: controllers.database
                     decryptionController: controllers.decryption
                     messageController: controllers.messages
+                    onOpenViewRequested: function(view) {
+                        mainWindow.activeView = view
+                    }
                 }
 
                 K.MomentsPage {
                     anchors.fill: parent
                     visible: activeView === "moments"
-                    decryptionController: controllers.decryption
-                    momentController: controllers.moments
-                }
-
-                K.ImagesPage {
-                    anchors.fill: parent
-                    visible: activeView === "images"
+                    active: activeView === "moments"
                     databaseController: controllers.database
                     decryptionController: controllers.decryption
-                    imageRecoveryController: controllers.images
+                    momentController: controllers.moments
+                    onOpenViewRequested: function(view) {
+                        mainWindow.activeView = view
+                    }
                 }
 
                 K.SettingsPage {
@@ -151,6 +137,12 @@ ApplicationWindow {
                     momentController: controllers.moments
                     imageRecoveryController: controllers.images
                 }
+            }
+
+            K.StatusBar {
+                Layout.fillWidth: true
+                status: controllers.database.status
+                version: appVersion
             }
         }
     }
