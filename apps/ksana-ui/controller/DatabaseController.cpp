@@ -7,8 +7,12 @@
 
 #include <QDebug>
 #include <QDir>
+#include <QMap>
+#include <QSet>
+#include <QVariantMap>
 #include <QtConcurrent>
 
+#include <algorithm>
 #include <cstddef>
 #include <utility>
 
@@ -23,6 +27,107 @@ std::size_t database_count(const std::vector<ksana::core::database_group>& group
         }
     }
     return total;
+}
+
+QString clean_account_id(QString accountId)
+{
+    accountId = accountId.trimmed();
+    if (!accountId.startsWith(QStringLiteral("wxid_"))) {
+        return accountId;
+    }
+
+    const auto lastUnderscore = accountId.lastIndexOf(QLatin1Char('_'));
+    if (lastUnderscore > QStringLiteral("wxid_").size()) {
+        return accountId.left(lastUnderscore);
+    }
+    return accountId;
+}
+
+QString storage_display_name(const QString& storageName)
+{
+    const auto normalized = storageName.trimmed().toLower();
+    if (normalized == QStringLiteral("message")) {
+        return QStringLiteral("Messages");
+    }
+    if (normalized == QStringLiteral("contact")) {
+        return QStringLiteral("Contacts");
+    }
+    if (normalized == QStringLiteral("sns")) {
+        return QStringLiteral("Moments");
+    }
+    if (normalized == QStringLiteral("head_image")) {
+        return QStringLiteral("Avatars");
+    }
+    if (normalized == QStringLiteral("emoticon")) {
+        return QStringLiteral("Stickers");
+    }
+    if (normalized == QStringLiteral("favorite")) {
+        return QStringLiteral("Favorites");
+    }
+    if (normalized == QStringLiteral("bizchat")) {
+        return QStringLiteral("Biz chats");
+    }
+    if (normalized == QStringLiteral("hardlink")) {
+        return QStringLiteral("Files");
+    }
+    if (normalized == QStringLiteral("general")) {
+        return QStringLiteral("General");
+    }
+    return storageName.isEmpty() ? QStringLiteral("Other") : storageName;
+}
+
+QString storage_description(const QString& storageName)
+{
+    const auto normalized = storageName.trimmed().toLower();
+    if (normalized == QStringLiteral("message")) {
+        return QStringLiteral("Conversation records and message resources");
+    }
+    if (normalized == QStringLiteral("contact")) {
+        return QStringLiteral("Contacts, groups, aliases, and profile metadata");
+    }
+    if (normalized == QStringLiteral("sns")) {
+        return QStringLiteral("Moments timeline data");
+    }
+    if (normalized == QStringLiteral("head_image")) {
+        return QStringLiteral("Avatar and profile image indexes");
+    }
+    if (normalized == QStringLiteral("emoticon")) {
+        return QStringLiteral("Sticker and emoji metadata");
+    }
+    if (normalized == QStringLiteral("favorite")) {
+        return QStringLiteral("Favorite items and saved content");
+    }
+    if (normalized == QStringLiteral("bizchat")) {
+        return QStringLiteral("Enterprise chat metadata");
+    }
+    if (normalized == QStringLiteral("hardlink")) {
+        return QStringLiteral("File attachment index");
+    }
+    return QStringLiteral("Auxiliary WeChat storage");
+}
+
+int storage_priority(const QString& storageName)
+{
+    const auto normalized = storageName.trimmed().toLower();
+    if (normalized == QStringLiteral("message")) {
+        return 0;
+    }
+    if (normalized == QStringLiteral("contact")) {
+        return 1;
+    }
+    if (normalized == QStringLiteral("sns")) {
+        return 2;
+    }
+    if (normalized == QStringLiteral("head_image")) {
+        return 3;
+    }
+    if (normalized == QStringLiteral("emoticon")) {
+        return 4;
+    }
+    if (normalized == QStringLiteral("favorite")) {
+        return 5;
+    }
+    return 20;
 }
 
 DatabaseController::DiscoveryResult discover_databases_worker(QString rootPath)
@@ -100,6 +205,138 @@ int DatabaseController::accountCount() const noexcept
     return accountCount_;
 }
 
+QStringList DatabaseController::accountIds() const
+{
+    QStringList ids;
+    for (const auto& entry : databaseModel_.entries()) {
+        if (!entry.accountId.isEmpty() && !ids.contains(entry.accountId)) {
+            ids.push_back(entry.accountId);
+        }
+    }
+    return ids;
+}
+
+QVariantList DatabaseController::accountSummaries() const
+{
+    struct AccountSummary {
+        QString accountId;
+        QString accountRoot;
+        int databaseCount = 0;
+        QSet<QString> storages;
+        bool hasMessages = false;
+        bool hasContacts = false;
+        bool hasMoments = false;
+        bool hasMedia = false;
+    };
+
+    QMap<QString, AccountSummary> summaries;
+    for (const auto& entry : databaseModel_.entries()) {
+        const auto key = entry.accountId.isEmpty() ? QStringLiteral("Unknown account") : entry.accountId;
+        auto& summary = summaries[key];
+        summary.accountId = key;
+        if (summary.accountRoot.isEmpty()) {
+            summary.accountRoot = entry.accountRoot;
+        }
+        ++summary.databaseCount;
+        if (!entry.storageName.isEmpty()) {
+            summary.storages.insert(entry.storageName);
+        }
+        summary.hasMessages = summary.hasMessages
+            || ksana::ui::databaseMatchesWorkflowRole(entry.storageName, entry.fileName, QStringLiteral("message"));
+        summary.hasContacts = summary.hasContacts
+            || ksana::ui::databaseMatchesWorkflowRole(entry.storageName, entry.fileName, QStringLiteral("contacts"));
+        summary.hasMoments = summary.hasMoments
+            || ksana::ui::databaseMatchesWorkflowRole(entry.storageName, entry.fileName, QStringLiteral("moments"));
+        summary.hasMedia = summary.hasMedia
+            || ksana::ui::databaseMatchesWorkflowRole(entry.storageName, entry.fileName, QStringLiteral("message-resource"))
+            || ksana::ui::databaseMatchesWorkflowRole(entry.storageName, entry.fileName, QStringLiteral("head-images"));
+    }
+
+    QVariantList result;
+    for (const auto& summary : summaries) {
+        QStringList storageNames;
+        for (const auto& storageName : summary.storages) {
+            storageNames.push_back(storageName);
+        }
+        storageNames.sort(Qt::CaseInsensitive);
+
+        QStringList capabilities;
+        if (summary.hasMessages) {
+            capabilities.push_back(QStringLiteral("Messages"));
+        }
+        if (summary.hasContacts) {
+            capabilities.push_back(QStringLiteral("Contacts"));
+        }
+        if (summary.hasMoments) {
+            capabilities.push_back(QStringLiteral("Moments"));
+        }
+        if (summary.hasMedia) {
+            capabilities.push_back(QStringLiteral("Media"));
+        }
+        if (capabilities.isEmpty()) {
+            capabilities.push_back(QStringLiteral("Metadata"));
+        }
+
+        QVariantMap item;
+        item.insert(QStringLiteral("accountId"), summary.accountId);
+        item.insert(QStringLiteral("displayId"), clean_account_id(summary.accountId));
+        item.insert(QStringLiteral("accountRoot"), summary.accountRoot);
+        item.insert(QStringLiteral("databaseCount"), summary.databaseCount);
+        item.insert(QStringLiteral("storageCount"), storageNames.size());
+        item.insert(QStringLiteral("storages"), storageNames);
+        item.insert(QStringLiteral("capabilities"), capabilities);
+        item.insert(QStringLiteral("hasMessages"), summary.hasMessages);
+        item.insert(QStringLiteral("hasContacts"), summary.hasContacts);
+        item.insert(QStringLiteral("hasMoments"), summary.hasMoments);
+        item.insert(QStringLiteral("hasMedia"), summary.hasMedia);
+        result.push_back(item);
+    }
+    return result;
+}
+
+QVariantList DatabaseController::storageSummaries() const
+{
+    struct StorageSummary {
+        QString storageName;
+        int databaseCount = 0;
+        QSet<QString> accounts;
+    };
+
+    QMap<QString, StorageSummary> summaries;
+    for (const auto& entry : databaseModel_.entries()) {
+        const auto key = entry.storageName.isEmpty() ? QStringLiteral("other") : entry.storageName;
+        auto& summary = summaries[key];
+        summary.storageName = key;
+        ++summary.databaseCount;
+        if (!entry.accountId.isEmpty()) {
+            summary.accounts.insert(entry.accountId);
+        }
+    }
+
+    QList<StorageSummary> ordered = summaries.values();
+    std::sort(ordered.begin(), ordered.end(), [](const StorageSummary& left, const StorageSummary& right) {
+        const auto leftPriority = storage_priority(left.storageName);
+        const auto rightPriority = storage_priority(right.storageName);
+        if (leftPriority != rightPriority) {
+            return leftPriority < rightPriority;
+        }
+        return left.storageName.compare(right.storageName, Qt::CaseInsensitive) < 0;
+    });
+
+    QVariantList result;
+    for (const auto& summary : ordered) {
+        QVariantMap item;
+        item.insert(QStringLiteral("storageName"), summary.storageName);
+        item.insert(QStringLiteral("displayName"), storage_display_name(summary.storageName));
+        item.insert(QStringLiteral("description"), storage_description(summary.storageName));
+        item.insert(QStringLiteral("databaseCount"), summary.databaseCount);
+        item.insert(QStringLiteral("accountCount"), summary.accounts.size());
+        item.insert(QStringLiteral("priority"), storage_priority(summary.storageName));
+        result.push_back(item);
+    }
+    return result;
+}
+
 int DatabaseController::databaseCount() const noexcept
 {
     return databaseModel_.rowCount();
@@ -149,6 +386,12 @@ QString DatabaseController::databasePathForRole(const QString& role) const
 {
     const auto* entry = entryForRole(role);
     return entry ? entry->path : QString();
+}
+
+QString DatabaseController::selfUsernameForRole(const QString& role) const
+{
+    const auto* entry = entryForRole(role);
+    return entry ? clean_account_id(entry->accountId) : QString();
 }
 
 QString DatabaseController::attachRootForRole(const QString& role) const

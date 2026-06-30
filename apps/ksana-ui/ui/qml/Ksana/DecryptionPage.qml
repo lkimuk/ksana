@@ -7,6 +7,13 @@ Item {
 
     property var databaseController
     property var decryptionController
+    readonly property bool hasAttemptedDecryption: decryptionController !== null
+                                                  && decryptionController !== undefined
+                                                  && decryptionController.targetCount > 0
+    readonly property bool hasDecryptionFailure: hasAttemptedDecryption
+                                                && !decryptionController.busy
+                                                && decryptionController.decryptedCount === 0
+                                                && decryptionController.status !== "Ready"
 
     Rectangle { anchors.fill: parent; color: "#141416" }
 
@@ -54,6 +61,14 @@ Item {
             StatTile { Layout.fillWidth: true; label: "Discovered DBs"; value: root.databaseController ? root.databaseController.databaseCount : 0; accent: "#b8775e" }
         }
 
+        WorkflowNotice {
+            Layout.fillWidth: true
+            visible: root.hasDecryptionFailure
+            tone: "warning"
+            title: root.decryptionController ? root.decryptionController.status : ""
+            detail: "Only offline snapshots were created. Messages and Moments need decrypted sqlite artifacts; start WeChat and try again, or use a key cache that matches these databases."
+        }
+
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -75,14 +90,14 @@ Item {
                         label: "Output directory"
                         value: root.decryptionController ? root.decryptionController.outputDir : ""
                         pickerMode: "folder"
-                        onValueEdited: root.decryptionController.outputDir = value
+                        onValueEdited: function(value) { root.decryptionController.outputDir = value }
                     }
 
                     WorkflowField {
                         label: "Snapshot directory"
                         value: root.decryptionController ? root.decryptionController.snapshotDir : ""
                         pickerMode: "folder"
-                        onValueEdited: root.decryptionController.snapshotDir = value
+                        onValueEdited: function(value) { root.decryptionController.snapshotDir = value }
                     }
 
                     WorkflowField {
@@ -90,7 +105,7 @@ Item {
                         value: root.decryptionController ? root.decryptionController.keyCachePath : ""
                         pickerMode: "file"
                         nameFilters: ["Key cache (*.txt *.cache)", "All files (*)"]
-                        onValueEdited: root.decryptionController.keyCachePath = value
+                        onValueEdited: function(value) { root.decryptionController.keyCachePath = value }
                     }
 
                     Switch {
@@ -142,6 +157,16 @@ Item {
                         color: "#f3f0e8"
                         font.pixelSize: 17
                         font.weight: Font.DemiBold
+                    }
+                    Text {
+                        visible: root.decryptionController
+                                 && root.decryptionController.targetCount > 0
+                                 && !root.decryptionController.hasDecryptedSqlites
+                        text: "Snapshots are safe input copies. Decrypted output appears here as sqlite."
+                        color: "#aaa6b4"
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
                     }
                     ArtifactListView {
                         Layout.fillWidth: true

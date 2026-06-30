@@ -6,7 +6,9 @@
 #include <QFutureWatcher>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
+#include <QVariantList>
 
 class DatabaseController : public QObject {
     Q_OBJECT
@@ -14,6 +16,9 @@ class DatabaseController : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool hasDatabases READ hasDatabases NOTIFY databasesChanged)
     Q_PROPERTY(int accountCount READ accountCount NOTIFY databasesChanged)
+    Q_PROPERTY(QStringList accountIds READ accountIds NOTIFY databasesChanged)
+    Q_PROPERTY(QVariantList accountSummaries READ accountSummaries NOTIFY databasesChanged)
+    Q_PROPERTY(QVariantList storageSummaries READ storageSummaries NOTIFY databasesChanged)
     Q_PROPERTY(int databaseCount READ databaseCount NOTIFY databasesChanged)
     Q_PROPERTY(QString rootPath READ rootPath NOTIFY rootPathChanged)
     Q_PROPERTY(QString defaultRootPath READ defaultRootPath CONSTANT)
@@ -34,6 +39,9 @@ public:
     [[nodiscard]] bool busy() const noexcept;
     [[nodiscard]] bool hasDatabases() const noexcept;
     [[nodiscard]] int accountCount() const noexcept;
+    [[nodiscard]] QStringList accountIds() const;
+    [[nodiscard]] QVariantList accountSummaries() const;
+    [[nodiscard]] QVariantList storageSummaries() const;
     [[nodiscard]] int databaseCount() const noexcept;
     [[nodiscard]] QString rootPath() const;
     [[nodiscard]] QString defaultRootPath() const;
@@ -45,6 +53,7 @@ public:
     Q_INVOKABLE QStringList databasePaths() const;
     Q_INVOKABLE QStringList databasePathsForStorage(const QString& storageName) const;
     Q_INVOKABLE QString databasePathForRole(const QString& role) const;
+    Q_INVOKABLE QString selfUsernameForRole(const QString& role) const;
     Q_INVOKABLE QString attachRootForRole(const QString& role) const;
     Q_INVOKABLE void clear();
 

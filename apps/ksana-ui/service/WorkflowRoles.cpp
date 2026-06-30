@@ -26,7 +26,8 @@ bool fileNameMatchesWorkflowRole(const QString& fileName, const QString& role)
     if (normalizedRole == QStringLiteral("message")) {
         return (normalizedFileName.contains(QStringLiteral("message"))
                    || normalizedFileName.contains(QStringLiteral("msg")))
-            && !normalizedFileName.contains(QStringLiteral("resource"));
+            && !normalizedFileName.contains(QStringLiteral("resource"))
+            && !normalizedFileName.contains(QStringLiteral("fts"));
     }
     if (normalizedRole == QStringLiteral("message-resource")) {
         return normalizedFileName.contains(QStringLiteral("message_resource"))

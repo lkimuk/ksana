@@ -7,6 +7,8 @@
 #include <QObject>
 #include <QStringList>
 
+#include <functional>
+
 class DecryptionController : public QObject {
     Q_OBJECT
     Q_PROPERTY(ArtifactListModel* artifactModel READ artifactModel CONSTANT)
@@ -19,6 +21,13 @@ class DecryptionController : public QObject {
     Q_PROPERTY(QString snapshotDir READ snapshotDir WRITE setSnapshotDir NOTIFY optionsChanged)
     Q_PROPERTY(QString keyCachePath READ keyCachePath WRITE setKeyCachePath NOTIFY optionsChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(QString keyStatus READ keyStatus NOTIFY keyStatusChanged)
+    Q_PROPERTY(QString keyDetail READ keyDetail NOTIFY keyStatusChanged)
+    Q_PROPERTY(int keyCacheEntryCount READ keyCacheEntryCount NOTIFY keyStatusChanged)
+    Q_PROPERTY(QStringList keyCacheSummaries READ keyCacheSummaries NOTIFY keyStatusChanged)
+    Q_PROPERTY(int cachedKeyCount READ cachedKeyCount NOTIFY keyStatusChanged)
+    Q_PROPERTY(int scannedKeyCount READ scannedKeyCount NOTIFY keyStatusChanged)
+    Q_PROPERTY(int cacheMissCount READ cacheMissCount NOTIFY keyStatusChanged)
     Q_PROPERTY(int targetCount READ targetCount NOTIFY summaryChanged)
     Q_PROPERTY(int decryptedCount READ decryptedCount NOTIFY summaryChanged)
     Q_PROPERTY(bool hasDecryptedSqlites READ hasDecryptedSqlites NOTIFY summaryChanged)
@@ -37,6 +46,13 @@ public:
     [[nodiscard]] QString snapshotDir() const;
     [[nodiscard]] QString keyCachePath() const;
     [[nodiscard]] QString status() const;
+    [[nodiscard]] QString keyStatus() const;
+    [[nodiscard]] QString keyDetail() const;
+    [[nodiscard]] int keyCacheEntryCount() const noexcept;
+    [[nodiscard]] QStringList keyCacheSummaries() const;
+    [[nodiscard]] int cachedKeyCount() const noexcept;
+    [[nodiscard]] int scannedKeyCount() const noexcept;
+    [[nodiscard]] int cacheMissCount() const noexcept;
     [[nodiscard]] int targetCount() const noexcept;
     [[nodiscard]] int decryptedCount() const noexcept;
     [[nodiscard]] bool hasDecryptedSqlites() const;
@@ -50,6 +66,7 @@ public:
     void setKeyCachePath(const QString& value);
 
     Q_INVOKABLE void decryptDatabases(const QStringList& databasePaths);
+    Q_INVOKABLE bool loadExistingArtifacts(const QStringList& databasePaths);
     Q_INVOKABLE QStringList decryptedSqlitePaths() const;
     Q_INVOKABLE QString artifactPathForRole(const QString& role) const;
     Q_INVOKABLE void clear();
@@ -60,40 +77,56 @@ public:
         QString snapshotDir;
         QString keyCachePath;
         bool snapshotFirst = true;
-        bool useKeyCache = false;
-        bool saveKeyCache = false;
+        bool useKeyCache = true;
+        bool saveKeyCache = true;
         bool noScan = false;
+        std::function<void(QString, QString)> progress;
     };
 
     struct Result {
         QVector<ArtifactListEntry> artifacts;
         QString status;
+        QString keyStatus;
+        QString keyDetail;
         int targetCount = 0;
         int decryptedCount = 0;
+        int cachedKeyCount = 0;
+        int scannedKeyCount = 0;
+        int cacheMissCount = 0;
     };
 
 signals:
     void busyChanged();
     void optionsChanged();
     void statusChanged();
+    void keyStatusChanged();
     void summaryChanged();
 
 private:
     void setBusy(bool value);
     void setStatus(QString status);
+    void setKeyProgress(QString status, QString detail);
+    void refreshKeyCacheEntryCount();
     void finish(Result result);
 
     ArtifactListModel artifactModel_;
     QFutureWatcher<Result>* watcher_ = nullptr;
     bool busy_ = false;
     bool snapshotFirst_ = true;
-    bool useKeyCache_ = false;
-    bool saveKeyCache_ = false;
+    bool useKeyCache_ = true;
+    bool saveKeyCache_ = true;
     bool noScan_ = false;
     QString outputDir_;
     QString snapshotDir_;
     QString keyCachePath_;
     QString status_;
+    QString keyStatus_ = QStringLiteral("Not started");
+    QString keyDetail_;
+    int keyCacheEntryCount_ = 0;
+    QStringList keyCacheSummaries_;
+    int cachedKeyCount_ = 0;
+    int scannedKeyCount_ = 0;
+    int cacheMissCount_ = 0;
     int targetCount_ = 0;
     int decryptedCount_ = 0;
 };
