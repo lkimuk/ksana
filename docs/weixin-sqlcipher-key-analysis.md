@@ -4,7 +4,7 @@
 
 > 找到能通过数据库 page HMAC 验证的 32 字节 SQLCipher `enc_key`。
 
-这不是只找一个“看起来像 key 的字节串”，而是必须用真实 `.db` 的第一页验证通过。验证通过后，这个 key 才能被 `ksana` 的 SQLCipher 解密器使用。
+这不是只找一个疑似 key 的字节串，而是必须用真实 `.db` 的第一页验证通过。验证通过后，这个 key 才能被 `ksana` 的 SQLCipher 解密器使用。
 
 本文基于本机环境：
 
@@ -16,27 +16,24 @@
 
 地址、偏移和 mask 可能随微信版本变化。方法比具体地址更重要。
 
-## 0. 最简单的解释
+## 0. 核心机制概览
 
-把数据库想成一个上锁的小盒子。
+旧版方案依赖内存中较直接的 key/salt 形式，常见扫描目标是：
 
-旧版微信比较像把钥匙写在一张纸上，纸上还写着“这是哪个盒子的钥匙”。我们以前在房间里找这张纸，找到后就能开盒子。
+```text
+x'<64 hex key><32 hex salt>'
+```
 
-新版微信变了：
+新版 Windows 微信中，目标数据库的真实 SQLCipher `enc_key` 不再以这种形式稳定出现。有效路径变为：
 
-- 钥匙不直接放在纸上。
-- 钥匙被涂了一层颜色，看起来不像原钥匙。
-- 真正开盒子时，微信会把这层颜色擦掉一下，用完再放回去。
+1. 在运行中的微信主进程内定位 SQLCipher codec context。
+2. 从 codec context 追踪 holder 和 key buffer。
+3. key buffer 中的数据可能是 raw key，也可能是 masked key。
+4. 对 masked key 使用固定 32 字节 mask 做 XOR 还原。
+5. 使用目标数据库第一页 HMAC 验证候选 key。
+6. 只有 HMAC 验证通过，才认为找到了真实 `enc_key`。
 
-所以新方法不是继续找“纸上的明文钥匙”，而是：
-
-1. 找到微信放钥匙的抽屉，也就是 SQLCipher codec context。
-2. 找到抽屉里的 masked key buffer。
-3. 用固定 mask 把 key 还原。
-4. 拿数据库第一页做 HMAC 验证。
-5. 验证通过才算真正找到 key。
-
-专业说法：
+关键关系：
 
 ```text
 masked_key = real_key XOR fixed_mask
@@ -141,15 +138,7 @@ WeChatAppEx.exe
 
 如果只盯 `Weixin.exe` 文件本身，很容易看错地方。真正大量业务代码、WCDB/SQLCipher 相关代码在主进程加载的 `Weixin.dll` 里。
 
-费曼式解释：
-
-```text
-Weixin.exe 像大门。
-Weixin.dll 像大楼里面真正工作的办公室。
-找钥匙不能只站在大门口，要进办公室找。
-```
-
-专业判断依据：
+判断依据：
 
 1. 旧版 WeFlow Windows 方案的锚点 `com.Tencent.WCDB.Config.Cipher` 在 `Weixin.dll`。
 2. 新版 SQLCipher 字符串 `PRAGMA cipher_*`、`PBKDF2_HMAC_SHA512`、`SQLite format 3` 也在 `Weixin.dll`。
@@ -205,13 +194,7 @@ VA  = 0x7ff822960000 + 0x32bd240
 - 看不到寄存器和栈上的实时参数。
 - 不能证明某个 32 字节数据就是 key。
 
-所以静态扫描通常用于：
-
-```text
-找地图
-```
-
-不是直接拿钥匙。
+所以静态扫描通常用于定位代码线索、字符串锚点和结构访问模式，不用于直接提取真实 key。
 
 ### 再用 hook / 动态探针
 
@@ -236,11 +219,7 @@ hook 的限制：
 - 需要调试权限，可能影响目标进程。
 - 硬件断点只有 4 个，必须精挑位置。
 
-所以 hook 通常用于：
-
-```text
-验证地图上标出的门，运行时是不是真的有人走。
-```
+所以 hook 通常用于验证静态推断在运行时是否成立，例如确认函数是否被调用、寄存器是否指向预期对象。
 
 ### 最后用 HMAC 验证
 
@@ -295,9 +274,7 @@ Config.Cipher 还可作为入口定位参考，
 但不再是拿 key 的最终位置。
 ```
 
-费曼式理解：
-
-旧方法找到的是“门口服务员”。以前服务员手里拿钥匙，现在服务员只拿菜单。真正钥匙在后厨抽屉里。
+旧方法定位到的是 WCDB 配置包装层。新版中，这一层仍然存在，但不再稳定暴露可验证的 SQLCipher `enc_key`。
 
 ## 3.1 我们如何排除旧方向
 
@@ -310,7 +287,7 @@ Config.Cipher 还可作为入口定位参考，
 但动态观察后发现：
 
 ```text
-rcx / rdx / r8 / r9 更像配置对象、page wrapper、buffer 信息
+rcx / rdx / r8 / r9 指向配置对象、page wrapper 或 buffer 信息
 不是 32 字节 SQLCipher enc_key
 ```
 
@@ -335,7 +312,7 @@ x'<64 hex key><32 hex salt>'
 结论：
 
 ```text
-字符串像，不代表是真的。
+字符串格式匹配，不代表候选 key 有效。
 必须 HMAC 验证。
 ```
 
@@ -430,13 +407,13 @@ SQLite format 3
 
 ## 4.1 为什么找这些字符串
 
-每个字符串像路牌。
+这些字符串是静态分析锚点。
 
 ```text
 com.Tencent.WCDB.Config.Cipher
 ```
 
-这块路牌指向 WCDB 配置层。
+这个字符串指向 WCDB 配置层。
 
 ```text
 PRAGMA cipher_*
@@ -446,7 +423,7 @@ PBKDF2_HMAC_SHA512
 SQLite format 3
 ```
 
-这些路牌指向 SQLCipher 自己的代码。
+这些字符串指向 SQLCipher 自身的配置、KDF、HMAC 和 page codec 相关代码。
 
 为什么这些字符串重要：
 
@@ -619,7 +596,7 @@ llvm-objdump.exe -d --no-show-raw-insn `
 - page size / hmac / kdf 算法如何配置。
 - `PBKDF2_HMAC_SHA512` 是否被引用。
 
-这段更像“设置菜单”。
+这段主要对应 SQLCipher 配置处理。
 
 ### 第二段：page codec 区域
 
@@ -633,7 +610,7 @@ llvm-objdump.exe -d --no-show-raw-insn `
 - 是否写入 `SQLite format 3`。
 - 是否调用底层 crypto/page cipher 函数。
 
-这段更像“实际开盒子的动作”。
+这段主要对应 SQLCipher page codec 处理。
 
 ### 第三段：crypto/context 区域
 
@@ -648,7 +625,7 @@ llvm-objdump.exe -d --no-show-raw-insn `
 - provider/vtable 如何调用。
 - context 结构如何扫描。
 
-这段更像“钥匙抽屉本身”。
+这段主要对应底层 crypto/context 访问。
 
 最终拿 key 主要靠第三段。
 
@@ -671,10 +648,6 @@ llvm-objdump.exe -d --no-show-raw-insn `
 - 使用时用固定 mask XOR 还原。
 - 还原后就是 SQLCipher `enc_key`。
 
-简单解释：
-
-钥匙被涂了 32 个颜色块。每个颜色块都有固定擦除方式。按顺序擦掉颜色，就得到真正钥匙。
-
 ## 7.1 怎么判断这不是普通常量
 
 看到 32 字节常量时，不能立刻说它就是 mask。
@@ -686,7 +659,7 @@ llvm-objdump.exe -d --no-show-raw-insn `
 3. 反汇编中对 context buffer 做 XOR。
 4. XOR 后的结果能通过数据库 HMAC。
 
-前 3 条只能说明“很像 mask”。
+前 3 条只能说明“可能是 mask”。
 
 第 4 条才说明：
 
@@ -751,7 +724,7 @@ hook 更适合用来确认结构：
 确认之后，正式提 key 更适合扫描：
 
 ```text
-在进程内存里找所有长得像 context 的结构
+在进程内存里扫描所有符合 context 约束的结构
 -> 逐个验证 key
 ```
 
@@ -773,7 +746,7 @@ raw 或 masked 解码后能通过 HMAC
 
 ## 9. 为什么必须 HMAC 验证
 
-在进程内存中，像 32 字节的数据太多了。只要扫得足够多，总会遇到“看起来像 key”的东西。
+在进程内存中，符合 32 字节长度的数据太多。只要扫描范围足够大，总会遇到大量疑似 key 的数据。
 
 所以判断标准不能是：
 
@@ -903,7 +876,7 @@ ea85f172aa45e31bcddc914bc491b8336d837fae1789a9c9cceaa917198c7cea
 
 全库扫描拿到 19 个 key，不是因为算法只能支持 19 个，而是因为当前进程内只发现 19 个已加载 codec context。
 
-新版 key 更像“一库一 context”：
+新版 key 表现为“一库一 context”：
 
 ```text
 某个 DB 被微信打开
@@ -942,11 +915,11 @@ favorite_fts.db
 | 判断标准 | key+salt 格式 + HMAC | XOR mask 后 HMAC |
 | 稳定性 | 对旧版本有效 | 对新版 4.1.10.53 有效 |
 
-一句话：
+简要对比：
 
 ```text
-旧版找“写在纸上的钥匙”。
-新版找“抽屉里的涂色钥匙”，擦掉颜色后再验证。
+旧版：扫描较直接的 key/salt 内存表示。
+新版：扫描 codec context，读取 key buffer，必要时 XOR mask 后验证。
 ```
 
 ## 14. 正式接入位置
@@ -1195,9 +1168,13 @@ hook：可以辅助分析，但不是最终实现必须项。
 当前正式实现：不 hook，只读运行时内存里的 codec context。
 ```
 
-最重要的一句话是：
+最重要的区分是：
 
-> 静态扫描负责“画地图”，hook 负责“看现场”，真正稳定拿 key 的方式是按地图去运行时内存里找 codec context。
+```text
+静态扫描：定位 DLL 中的代码线索、字符串锚点、mask 常量和结构访问模式。
+hook：验证运行时调用路径、寄存器和对象布局。
+正式实现：读取运行时内存，扫描 codec context，并用 HMAC 验证 key。
+```
 
 ### 为什么纯静态扫描不能直接拿 key
 
@@ -1220,20 +1197,13 @@ context 结构大概怎么访问
 
 但真实 key 是微信运行时为具体数据库准备的，存在于进程内存中。因此只看 DLL 文件本身，不可能直接得到真实 key。
 
-费曼式解释：
-
-```text
-DLL 文件像说明书。
-说明书会告诉你钥匙放在哪个抽屉、外面涂了什么颜色。
-但真正那把钥匙不夹在说明书里。
-真正的钥匙在运行中的房间里。
-```
+因此，静态分析 DLL 只能得到提取方法和结构线索，不能直接得到用户当前数据库的真实 `enc_key`。
 
 ### hook 是不是唯一方式
 
 不是。
 
-hook 能看到运行时现场。例如：
+hook 能观察运行时状态。例如：
 
 ```text
 函数有没有被调用
@@ -1292,7 +1262,7 @@ Dr0/Dr1/Dr2/Dr3 断点
 | 方法 | 看什么 | 解决什么问题 | 能不能单独拿最终 key |
 |---|---|---|---|
 | 静态扫描 | DLL 文件 | 找字符串、常量、函数、结构线索 | 不能 |
-| hook | 运行时调用现场 | 验证寄存器、对象、调用路径 | 可以辅助，但不稳定 |
+| hook | 运行时调用状态 | 验证寄存器、对象、调用路径 | 可以辅助，但不稳定 |
 | 运行时结构扫描 | 进程内存 | 找 codec context 和 masked key buffer | 可以，当前正式实现 |
 
 因此最终理解应该是：
@@ -1328,7 +1298,7 @@ codec context 大概怎么组织
 
 但真实 key 属于当前登录账号、当前数据库、当前运行中的微信进程。它不会直接躺在磁盘 DLL 里。
 
-hook 的价值是帮助确认现场：
+hook 的价值是帮助确认运行时状态：
 
 ```text
 这个函数运行时会不会被调用
@@ -1340,7 +1310,11 @@ context + 16 / context + 104 / holder + 8 是否真的是我们推测的结构
 
 最关键的理解是：
 
-> 静态扫描负责“画地图”，hook 负责“看现场”，真正稳定拿 key 的方式是按地图去运行时内存里找 codec context。
+```text
+静态扫描不能直接输出真实 key。
+hook 不是正式实现的必要步骤。
+当前稳定路径是运行时内存扫描 codec context，并用 HMAC 验证候选 key。
+```
 
 ### 问题 2：意思是我们的实现不需要 hook，对吗？只是分析的过程中用到了 hook？
 
@@ -1374,12 +1348,12 @@ DebugActiveProcess
 等待微信刚好访问某个 DB page
 ```
 
-所以可以这样记：
+所以工程结论是：
 
 ```text
-hook 是显微镜，用来研究结构。
-运行时结构扫描是正式工具，用来批量找 key。
-HMAC 验证是裁判，用来判断 key 真不真。
+hook 用于分析验证。
+运行时结构扫描用于正式提取。
+HMAC 验证用于最终判定。
 ```
 
 ## 17. 最终结论
