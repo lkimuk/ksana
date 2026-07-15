@@ -13,15 +13,21 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-pedantic)
 endif()
 
+include(CTest)
+
 add_subdirectory(src)
 add_subdirectory(examples)
+
+option(KSANA_BUILD_WEIXIN_BRIDGE "Build the opt-in experimental Weixin message bridge" OFF)
+if(KSANA_BUILD_WEIXIN_BRIDGE)
+    add_subdirectory(experiments/weixin-bridge)
+endif()
 
 option(KSANA_BUILD_UI "Build the Qt/QML desktop UI" ON)
 if(KSANA_BUILD_UI)
     add_subdirectory(apps/ksana-ui)
 endif()
 
-include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -286,6 +287,44 @@ std::vector<xref_hit> find_xrefs(const pe_image& image, const std::set<std::uint
   return hits;
 }
 
+std::vector<xref_hit> find_data_references(
+  const pe_image& image, const std::set<std::uint32_t>& targets) {
+  std::vector<xref_hit> hits;
+  const std::span<const std::byte> bytes(image.bytes.data(), image.bytes.size());
+  for (const auto& section : image.sections) {
+    if (!is_readable_data(section) || section.raw_pointer >= image.bytes.size()) {
+      continue;
+    }
+    const auto raw_end = std::min<std::size_t>(
+      image.bytes.size(), static_cast<std::size_t>(section.raw_pointer) + section.raw_size);
+    for (std::size_t file_i = section.raw_pointer; file_i + 4 <= raw_end; ++file_i) {
+      const auto from = section.virtual_address +
+                        static_cast<std::uint32_t>(file_i - section.raw_pointer);
+      const auto relative = read_le<std::uint32_t>(bytes, file_i);
+      if (targets.contains(relative)) {
+        hits.push_back({from, relative, section.name, "data-rva32"});
+      }
+      if (file_i + 8 > raw_end) {
+        continue;
+      }
+      const auto absolute = read_le<std::uint64_t>(bytes, file_i);
+      if (absolute < image.image_base) {
+        continue;
+      }
+      const auto rva64 = absolute - image.image_base;
+      if (rva64 > std::numeric_limits<std::uint32_t>::max()) {
+        continue;
+      }
+      const auto target = static_cast<std::uint32_t>(rva64);
+      if (!targets.contains(target)) {
+        continue;
+      }
+      hits.push_back({from, target, section.name, "data-va"});
+    }
+  }
+  return hits;
+}
+
 std::vector<call_hit> find_direct_calls(
   const pe_image& image, std::uint32_t start_rva, std::uint32_t byte_count) {
   std::vector<call_hit> calls;
@@ -430,6 +469,24 @@ void print_xrefs(const pe_image& image,
   }
 }
 
+void print_data_references(
+  const std::vector<string_hit>& strings, const std::vector<xref_hit>& references) {
+  std::map<std::uint32_t, std::string> names;
+  for (const auto& hit : strings) {
+    names.emplace(hit.rva, hit.pattern);
+  }
+  std::cout << "\ndata references to strings\n";
+  if (references.empty()) {
+    std::cout << "  none\n";
+    return;
+  }
+  for (const auto& reference : references) {
+    std::cout << "  at " << hex64(reference.from_rva) << " section=" << reference.section
+              << " -> " << hex64(reference.target_rva) << ' '
+              << std::quoted(names[reference.target_rva]) << '\n';
+  }
+}
+
 std::filesystem::path default_weixin_dll() {
   const std::array<std::filesystem::path, 3> paths {
     std::filesystem::path("D:/Weixin/4.1.10.53/Weixin.dll"),
@@ -446,18 +503,8 @@ std::filesystem::path default_weixin_dll() {
   return paths.front();
 }
 
-} // namespace
-
-int main(int argc, char** argv) try {
-  const auto dll_path = argc > 1 ? std::filesystem::path(argv[1]) : default_weixin_dll();
-  std::cout << "image: " << dll_path.string() << '\n';
-
-  const auto image = load_pe(dll_path);
-  std::cout << "image base: " << hex64(image.image_base) << '\n';
-  std::cout << "file bytes: " << image.bytes.size() << '\n';
-  print_sections(image);
-
-  const std::vector<std::string> patterns {
+std::vector<std::string> sqlcipher_patterns() {
+  return {
     "PRAGMA cipher_",
     "PRAGMA kdf_iter",
     "PRAGMA cipher_page_size = %d;",
@@ -473,6 +520,59 @@ int main(int argc, char** argv) try {
     "cipher_hmac_algorithm",
     "cipher_kdf_algorithm",
   };
+}
+
+std::vector<std::string> message_bridge_patterns() {
+  return {
+    "sendmsg_forward",
+    "SendMsgFailed",
+    "onMsgNew",
+    "g.AddMsg",
+    "message_id",
+    "message_local_id",
+    "message_svr_id",
+    "sender_id",
+    "message_create_time",
+    "message_local_type",
+  };
+}
+
+} // namespace
+
+int main(int argc, char** argv) try {
+  auto dll_path = default_weixin_dll();
+  auto patterns = sqlcipher_patterns();
+  bool path_set = false;
+  for (int index = 1; index < argc; ++index) {
+    const std::string_view arg(argv[index]);
+    if (arg == "--bridge") {
+      patterns = message_bridge_patterns();
+    } else if (arg == "--pattern") {
+      if (++index >= argc) {
+        throw std::invalid_argument("--pattern requires a value");
+      }
+      if (patterns == sqlcipher_patterns() || patterns == message_bridge_patterns()) {
+        patterns.clear();
+      }
+      patterns.emplace_back(argv[index]);
+    } else if (arg.starts_with('-')) {
+      throw std::invalid_argument("unknown option: " + std::string(arg));
+    } else if (!path_set) {
+      dll_path = std::filesystem::path(argv[index]);
+      path_set = true;
+    } else {
+      throw std::invalid_argument("only one Weixin.dll path may be specified");
+    }
+  }
+  if (patterns.empty()) {
+    throw std::invalid_argument("at least one analysis pattern is required");
+  }
+  std::cout << "image: " << dll_path.string() << '\n';
+
+  const auto image = load_pe(dll_path);
+  std::cout << "image base: " << hex64(image.image_base) << '\n';
+  std::cout << "file bytes: " << image.bytes.size() << '\n';
+  print_sections(image);
 
   const auto strings = find_strings(image, patterns);
   print_hits(image, strings);
@@ -484,6 +584,31 @@ int main(int argc, char** argv) try {
 
   const auto xrefs = find_xrefs(image, targets);
   print_xrefs(image, strings, xrefs);
+
+  const auto data_references = find_data_references(image, targets);
+  print_data_references(strings, data_references);
+  if (!data_references.empty()) {
+    std::map<std::uint32_t, std::string> names;
+    for (const auto& hit : strings) {
+      names.emplace(hit.rva, hit.pattern);
+    }
+    std::set<std::uint32_t> pointer_targets;
+    std::vector<string_hit> pointer_labels;
+    for (const auto& reference : data_references) {
+      if (!pointer_targets.insert(reference.from_rva).second) {
+        continue;
+      }
+      pointer_labels.push_back({
+        .pattern = "data->" + names[reference.target_rva],
+        .rva = reference.from_rva,
+        .file_offset = rva_to_file_offset(image, reference.from_rva).value_or(0),
+        .section = reference.section,
+      });
+    }
+    const auto indirect_xrefs = find_xrefs(image, pointer_targets);
+    std::cout << "\ncode references to string-pointer slots\n";
+    print_xrefs(image, pointer_labels, indirect_xrefs);
+  }
 
   if (xrefs.empty()) {
     std::cout << "\nno direct xrefs found; next step is pattern-matching sqlcipher code paths\n";

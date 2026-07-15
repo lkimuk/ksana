@@ -1,0 +1,18 @@
+# Ksana experimental Weixin bridge configuration.
+# Use exact room usernames ending in @chatroom, not display names.
+
+message_db=C:\Users\<user>\Documents\xwechat_files\<account>\db_storage\message\message_0.db
+message_db=C:\Users\<user>\Documents\xwechat_files\<account>\db_storage\message\message_1.db
+key_cache=C:\Users\<user>\Documents\ksana-output\ksana_key_cache.txt
+work_dir=D:\ksana-bridge-data
+self_username=<public-account-wxid>
+room_a=<room-a-id>@chatroom
+room_b=<room-b-id>@chatroom
+pipe_name=\\.\pipe\ksana-weixin-bridge-v1
+# Fallback reconciliation interval when directory notifications are unavailable or missed.
+poll_ms=300
+# Coalesce bursts of DB/WAL notifications, then force one delayed reconciliation scan.
+receive_debounce_ms=350
+receive_rescan_ms=500
+dry_run=true
+once=false

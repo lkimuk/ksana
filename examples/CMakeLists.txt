@@ -34,6 +34,9 @@ foreach(source_file ${SOURCE_FILES})
     message(STATUS " ${name}")
     add_executable(${name} "src/${name}.cpp")
     target_link_libraries(${name} PRIVATE ksana ${KSANA_SQLITE_TARGET})
+    if(WIN32 AND name STREQUAL "probe_weixin_message_send")
+        target_link_libraries(${name} PRIVATE bcrypt dbghelp)
+    endif()
     if(KSANA_RUNTIME_DLLS)
         add_custom_command(TARGET ${name} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
