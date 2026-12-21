@@ -39,7 +39,7 @@ void AppInitializer::initializeApplication()
     QGuiApplication::setApplicationName(QStringLiteral("Ksana"));
     QGuiApplication::setOrganizationName(QStringLiteral("Ksana"));
     QGuiApplication::setApplicationVersion(QStringLiteral(KSANA_VERSION));
-    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/shield.svg")));
+    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/ksana.svg")));
     QQuickStyle::setStyle(QStringLiteral("Material"));
 }
 
