@@ -7,12 +7,18 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <cwctype>
+#include <initializer_list>
 #include <iostream>
+#include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -23,6 +29,17 @@ public:
   com_ptr() = default;
   com_ptr(const com_ptr&) = delete;
   com_ptr& operator=(const com_ptr&) = delete;
+  com_ptr(com_ptr&& other) noexcept : value_(other.value_) { other.value_ = nullptr; }
+  com_ptr& operator=(com_ptr&& other) noexcept {
+    if (this != &other) {
+      if (value_ != nullptr) {
+        value_->Release();
+      }
+      value_ = other.value_;
+      other.value_ = nullptr;
+    }
+    return *this;
+  }
   ~com_ptr() {
     if (value_ != nullptr) {
       value_->Release();
@@ -77,6 +94,29 @@ std::string utf8(std::wstring_view value) {
     size,
     nullptr,
     nullptr);
+  return result;
+}
+
+std::wstring wide(std::string_view value) {
+  if (value.empty()) {
+    return {};
+  }
+  const int size = MultiByteToWideChar(CP_UTF8,
+    MB_ERR_INVALID_CHARS,
+    value.data(),
+    static_cast<int>(value.size()),
+    nullptr,
+    0);
+  if (size <= 0) {
+    throw std::runtime_error("invalid UTF-8 command-line value");
+  }
+  std::wstring result(static_cast<std::size_t>(size), L'\0');
+  MultiByteToWideChar(CP_UTF8,
+    MB_ERR_INVALID_CHARS,
+    value.data(),
+    static_cast<int>(value.size()),
+    result.data(),
+    size);
   return result;
 }
 
@@ -320,10 +360,251 @@ void inspect_view(IUIAutomation* automation,
             << " truncated=" << (stats.truncated ? "yes" : "no") << '\n';
 }
 
+com_ptr<IUIAutomationElement> find_element_by_name(
+  IUIAutomation* automation, IUIAutomationElement* root, std::wstring_view name) {
+  com_ptr<IUIAutomationElement> result;
+  VARIANT value;
+  VariantInit(&value);
+  value.vt = VT_BSTR;
+  value.bstrVal = SysAllocStringLen(name.data(), static_cast<UINT>(name.size()));
+  if (value.bstrVal == nullptr) {
+    return result;
+  }
+  com_ptr<IUIAutomationCondition> condition;
+  const HRESULT condition_result = automation->CreatePropertyCondition(
+    UIA_NamePropertyId, value, condition.put());
+  VariantClear(&value);
+  if (FAILED(condition_result) || !condition) {
+    return result;
+  }
+  root->FindFirst(TreeScope_Descendants, condition.get(), result.put());
+  return result;
+}
+
+bool click_element(IUIAutomationElement* element) {
+  if (element == nullptr) {
+    return false;
+  }
+  com_ptr<IUIAutomationInvokePattern> invoke;
+  if (SUCCEEDED(element->GetCurrentPatternAs(
+        UIA_InvokePatternId, IID_PPV_ARGS(invoke.put()))) && invoke) {
+    if (SUCCEEDED(invoke.get()->Invoke())) {
+      return true;
+    }
+  }
+
+  RECT rect {};
+  if (FAILED(element->get_CurrentBoundingRectangle(&rect)) ||
+      rect.right <= rect.left || rect.bottom <= rect.top) {
+    return false;
+  }
+  SetCursorPos((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+  INPUT input[2] {};
+  input[0].type = INPUT_MOUSE;
+  input[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+  input[1].type = INPUT_MOUSE;
+  input[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+  return SendInput(2, input, sizeof(INPUT)) == 2;
+}
+
+bool activate_window(HWND hwnd) {
+  if (hwnd == nullptr) {
+    return false;
+  }
+  ShowWindow(hwnd, SW_RESTORE);
+  const DWORD foreground_thread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+  const DWORD current_thread = GetCurrentThreadId();
+  const bool attached = foreground_thread != 0 && foreground_thread != current_thread &&
+                        AttachThreadInput(current_thread, foreground_thread, TRUE) != FALSE;
+  BringWindowToTop(hwnd);
+  const bool activated = SetForegroundWindow(hwnd) != FALSE;
+  SetFocus(hwnd);
+  if (attached) {
+    AttachThreadInput(current_thread, foreground_thread, FALSE);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  return activated || GetForegroundWindow() == hwnd;
+}
+
+bool set_clipboard_text(std::wstring_view text) {
+  if (!OpenClipboard(nullptr)) {
+    return false;
+  }
+  struct clipboard_guard {
+    ~clipboard_guard() { CloseClipboard(); }
+  } guard;
+  if (!EmptyClipboard()) {
+    return false;
+  }
+  const auto bytes = (text.size() + 1) * sizeof(wchar_t);
+  HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+  if (memory == nullptr) {
+    return false;
+  }
+  void* buffer = GlobalLock(memory);
+  if (buffer == nullptr) {
+    GlobalFree(memory);
+    return false;
+  }
+  std::memcpy(buffer, text.data(), text.size() * sizeof(wchar_t));
+  static_cast<wchar_t*>(buffer)[text.size()] = L'\0';
+  GlobalUnlock(memory);
+  if (SetClipboardData(CF_UNICODETEXT, memory) == nullptr) {
+    GlobalFree(memory);
+    return false;
+  }
+  return true;
+}
+
+bool send_virtual_keys(std::initializer_list<WORD> keys) {
+  std::vector<INPUT> inputs;
+  inputs.reserve(keys.size() * 2);
+  for (const WORD key : keys) {
+    INPUT input {};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = key;
+    inputs.push_back(input);
+  }
+  for (auto it = keys.end(); it != keys.begin();) {
+    --it;
+    INPUT input {};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = *it;
+    input.ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs.push_back(input);
+  }
+  return SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT)) == inputs.size();
+}
+
+bool paste_text(std::wstring_view text) {
+  if (!set_clipboard_text(text)) {
+    return false;
+  }
+  return send_virtual_keys({VK_CONTROL, 'V'});
+}
+
+com_ptr<IUIAutomationElement> find_chat_input(
+  IUIAutomation* automation, IUIAutomationElement* root) {
+  com_ptr<IUIAutomationElement> result;
+  VARIANT value;
+  VariantInit(&value);
+  value.vt = VT_I4;
+  value.lVal = UIA_EditControlTypeId;
+  com_ptr<IUIAutomationCondition> condition;
+  if (FAILED(automation->CreatePropertyCondition(
+        UIA_ControlTypePropertyId, value, condition.put())) || !condition) {
+    return result;
+  }
+  com_ptr<IUIAutomationElementArray> elements;
+  if (FAILED(root->FindAll(TreeScope_Descendants, condition.get(), elements.put())) || !elements) {
+    return result;
+  }
+
+  RECT root_rect {};
+  root->get_CurrentBoundingRectangle(&root_rect);
+  int length = 0;
+  elements.get()->get_Length(&length);
+  long long best_score = -1;
+  for (int index = 0; index < length; ++index) {
+    com_ptr<IUIAutomationElement> candidate;
+    if (FAILED(elements.get()->GetElement(index, candidate.put())) || !candidate) {
+      continue;
+    }
+    RECT rect {};
+    BOOL enabled = FALSE;
+    BOOL offscreen = TRUE;
+    candidate.get()->get_CurrentBoundingRectangle(&rect);
+    candidate.get()->get_CurrentIsEnabled(&enabled);
+    candidate.get()->get_CurrentIsOffscreen(&offscreen);
+    const long long width = rect.right - rect.left;
+    const long long height = rect.bottom - rect.top;
+    if (!enabled || offscreen || width < 100 || height < 20 ||
+        rect.top < root_rect.top + (root_rect.bottom - root_rect.top) / 2) {
+      continue;
+    }
+    const long long score = static_cast<long long>(rect.top) * 100000 + width * height;
+    if (score > best_score) {
+      best_score = score;
+      result = std::move(candidate);
+    }
+  }
+  return result;
+}
+
+bool send_message(IUIAutomation* automation,
+  IUIAutomationElement* root,
+  HWND hwnd,
+  std::wstring_view target,
+  std::wstring_view message) {
+  if (!activate_window(hwnd)) {
+    std::cerr << "failed to activate Weixin window\n";
+    return false;
+  }
+
+  if (!send_virtual_keys({VK_CONTROL, 'F'})) {
+    return false;
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(350));
+  send_virtual_keys({VK_CONTROL, 'A'});
+  send_virtual_keys({VK_DELETE});
+  if (!paste_text(target)) {
+    std::cerr << "failed to paste target\n";
+    return false;
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(1400));
+  if (!send_virtual_keys({VK_RETURN})) {
+    return false;
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(1400));
+
+  auto input = find_chat_input(automation, root);
+  if (!input || !click_element(input.get())) {
+    std::cerr << "failed to locate chat input\n";
+    return false;
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  send_virtual_keys({VK_CONTROL, 'A'});
+  send_virtual_keys({VK_DELETE});
+  if (!paste_text(message)) {
+    std::cerr << "failed to paste message\n";
+    return false;
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  if (!send_virtual_keys({VK_RETURN})) {
+    return false;
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  return true;
+}
+
 } // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
   std::cout << std::unitbuf;
+  bool click_enter = false;
+  std::optional<std::wstring> send_target;
+  std::optional<std::wstring> send_text;
+  for (int index = 1; index < argc; ++index) {
+    const std::string_view arg(argv[index]);
+    if (arg == "--click-enter") {
+      click_enter = true;
+    } else if (arg == "--send-to") {
+      if (++index >= argc) {
+        throw std::invalid_argument("--send-to requires a value");
+      }
+      send_target = wide(argv[index]);
+    } else if (arg == "--message") {
+      if (++index >= argc) {
+        throw std::invalid_argument("--message requires a value");
+      }
+      send_text = wide(argv[index]);
+    } else {
+      throw std::invalid_argument("unknown option: " + std::string(arg));
+    }
+  }
+  if (send_target.has_value() != send_text.has_value()) {
+    throw std::invalid_argument("--send-to and --message must be used together");
+  }
   const auto process_ids = weixin_processes();
   if (process_ids.empty()) {
     std::cerr << "Weixin.exe is not running\n";
@@ -374,6 +655,26 @@ int main() try {
             << " class=\"" << utf8(root_info.class_name) << "\""
             << " automation_id=\"" << utf8(root_info.automation_id) << "\""
             << " name=\"" << utf8(root_info.name) << "\"\n";
+  if (click_enter) {
+    const auto enter = find_element_by_name(automation.get(), root.get(), L"进入微信");
+    if (!enter || !click_element(enter.get())) {
+      std::cerr << "failed to click enter-weixin button\n";
+      return 1;
+    }
+    std::cout << "clicked enter-weixin button\n";
+    std::this_thread::sleep_for(std::chrono::seconds(2));
+  }
+  if (send_target) {
+    if (root_info.class_name == L"mmui::LoginWindow") {
+      std::cerr << "Weixin is still on the login window; click enter first\n";
+      return 1;
+    }
+    std::cout << "sending target=\"" << utf8(*send_target) << "\"\n";
+    if (!send_message(automation.get(), root.get(), selected->hwnd, *send_target, *send_text)) {
+      return 1;
+    }
+    std::cout << "send input completed\n";
+  }
   inspect_view(automation.get(), root.get(), "raw", &IUIAutomation::get_RawViewWalker);
   inspect_view(automation.get(), root.get(), "control", &IUIAutomation::get_ControlViewWalker);
   inspect_view(automation.get(), root.get(), "content", &IUIAutomation::get_ContentViewWalker);
