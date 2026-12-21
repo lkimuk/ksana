@@ -33,6 +33,8 @@ QVariant ChatConversationListModel::data(const QModelIndex& index, int role) con
         return entry.messageCount;
     case GroupRole:
         return entry.group;
+    case SearchRole:
+        return entry.title + QLatin1Char('\n') + entry.preview;
     default:
         return {};
     }

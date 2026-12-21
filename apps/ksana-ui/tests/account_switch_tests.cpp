@@ -91,6 +91,12 @@ private slots:
         window->setProperty("activeView", "messages");
         QTRY_VERIFY(!messages->busy());
         QCOMPARE(messages->exportedCount(), 1);
+        auto* search = window->findChild<QQuickItem*>("conversationSearch");
+        QVERIFY(search);
+        search->setProperty("text", "no-matches");
+        QCOMPARE(messages->filteredConversations()->rowCount(), 0);
+        search->setProperty("text", "EXAMPLE");
+        QCOMPARE(messages->filteredConversations()->rowCount(), 1);
         window->setProperty("activeView", "moments");
         QTRY_VERIFY(!moments->busy());
         QCOMPARE(moments->postCount(), 1);
@@ -102,6 +108,7 @@ private slots:
         QVERIFY(!data->hasDecryptedSqlites());
         QVERIFY(!data->busy());
         QCOMPARE(messages->conversationCount(), 0);
+        QVERIFY(search->property("text").toString().isEmpty());
         QVERIFY(messages->selectedConversationId().isEmpty());
         QVERIFY(messages->messageDbPath().isEmpty());
         QVERIFY(messages->selfUsername().isEmpty());

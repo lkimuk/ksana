@@ -6,10 +6,12 @@
 
 #include <QFutureWatcher>
 #include <QObject>
+#include <QSortFilterProxyModel>
 
 class MessageController : public QObject {
     Q_OBJECT
     Q_PROPERTY(ChatMessageListModel* messageModel READ messageModel CONSTANT)
+    Q_PROPERTY(QAbstractItemModel* filteredConversations READ filteredConversations CONSTANT)
     Q_PROPERTY(ChatConversationListModel* conversationModel READ conversationModel CONSTANT)
     Q_PROPERTY(ChatMessageListModel* threadMessageModel READ threadMessageModel CONSTANT)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
@@ -59,6 +61,8 @@ public:
     void setGroupOnly(bool value);
     void setLimitPerTable(int value);
 
+    [[nodiscard]] QAbstractItemModel* filteredConversations() { return &filteredConversations_; }
+    Q_INVOKABLE void filterConversations(const QString& query) { filteredConversations_.setFilterFixedString(query.trimmed()); }
     Q_INVOKABLE void loadMessages();
     Q_INVOKABLE void selectConversation(const QString& conversationId);
     Q_INVOKABLE void clear();
@@ -96,6 +100,7 @@ private:
 
     ChatMessageListModel messageModel_;
     ChatConversationListModel conversationModel_;
+    QSortFilterProxyModel filteredConversations_;
     ChatMessageListModel threadMessageModel_;
     QFutureWatcher<Result>* watcher_ = nullptr;
     bool busy_ = false;
