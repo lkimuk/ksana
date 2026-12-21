@@ -487,20 +487,237 @@ void print_data_references(
   }
 }
 
+std::vector<int> parse_version_parts(const std::string& text) {
+  std::vector<int> parts;
+  std::size_t start = 0;
+  while (start <= text.size()) {
+    const auto dot = text.find('.', start);
+    const auto piece = text.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+    if (piece.empty() || !std::all_of(piece.begin(), piece.end(), [](unsigned char ch) {
+          return std::isdigit(ch) != 0;
+        })) {
+      return {};
+    }
+    parts.push_back(std::stoi(piece));
+    if (dot == std::string::npos) {
+      break;
+    }
+    start = dot + 1;
+  }
+  return parts;
+}
+
+// Installed layout is <root>/<version>/Weixin.dll; pick the newest version directory.
 std::filesystem::path default_weixin_dll() {
-  const std::array<std::filesystem::path, 3> paths {
-    std::filesystem::path("D:/Weixin/4.1.10.53/Weixin.dll"),
+  std::vector<std::pair<std::vector<int>, std::filesystem::path>> versioned;
+  for (const auto& root : { std::filesystem::path("D:/Weixin"),
+         std::filesystem::path("C:/Program Files/Tencent/Weixin") }) {
+    std::error_code error;
+    const auto end = std::filesystem::directory_iterator();
+    for (auto it = std::filesystem::directory_iterator(root, error); !error && it != end;
+         it.increment(error)) {
+      const auto dll = it->path() / "Weixin.dll";
+      std::error_code exists_error;
+      if (!std::filesystem::exists(dll, exists_error)) {
+        continue;
+      }
+      const auto parts = parse_version_parts(it->path().filename().string());
+      if (!parts.empty()) {
+        versioned.emplace_back(parts, dll);
+      }
+    }
+  }
+  if (!versioned.empty()) {
+    return std::max_element(versioned.begin(),
+      versioned.end(),
+      [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; })->second;
+  }
+
+  const std::array<std::filesystem::path, 2> fallback_paths {
     std::filesystem::path("D:/Weixin/Weixin.dll"),
     std::filesystem::path("C:/Program Files/Tencent/Weixin/Weixin.dll"),
   };
-
-  for (const auto& path : paths) {
+  for (const auto& path : fallback_paths) {
     if (std::filesystem::exists(path)) {
       return path;
     }
   }
+  return fallback_paths.front();
+}
 
-  return paths.front();
+constexpr std::array<std::uint8_t, 32> known_codec_key_mask {
+  0x55, 0xe8, 0x9c, 0x9f, 0xcc, 0x23, 0xe3, 0x28,
+  0x3f, 0x46, 0x54, 0xd4, 0xf9, 0xd7, 0x23, 0x7e,
+  0x4a, 0xcc, 0x82, 0xe5, 0xca, 0xd1, 0x41, 0x2c,
+  0x5f, 0xc6, 0x59, 0xcb, 0x2a, 0x33, 0xad, 0xaf,
+};
+
+constexpr std::array<std::uint8_t, 32> known_config_cipher_mask {
+  0xd2, 0xc7, 0x44, 0x24, 0x58, 0x02, 0x00, 0x00,
+  0x00, 0x48, 0x89, 0x44, 0x24, 0x50, 0x48, 0x8b,
+  0x45, 0x00, 0x48, 0x84, 0x4c, 0x24, 0x48, 0x48,
+  0x89, 0x44, 0x25, 0x40, 0x48, 0x58, 0x4c, 0x24,
+};
+
+struct data_ref {
+  std::uint32_t from_rva = 0;
+  std::uint32_t target_rva = 0;
+};
+
+// 16-byte SIMD loads/XORs with a RIP-relative memory operand.
+std::vector<std::size_t> simd_operand_offsets(std::span<const std::byte> bytes, std::size_t i) {
+  std::vector<std::size_t> modrm_offsets;
+  const auto b0 = std::to_integer<unsigned int>(bytes[i]);
+  const auto b1 = i + 1 < bytes.size() ? std::to_integer<unsigned int>(bytes[i + 1]) : 0;
+  const auto b2 = i + 2 < bytes.size() ? std::to_integer<unsigned int>(bytes[i + 2]) : 0;
+  const auto b3 = i + 3 < bytes.size() ? std::to_integer<unsigned int>(bytes[i + 3]) : 0;
+  const auto b4 = i + 4 < bytes.size() ? std::to_integer<unsigned int>(bytes[i + 4]) : 0;
+
+  // Legacy SSE: [66|F2|F3|none] 0F opcode modrm
+  const bool legacy_prefix = b0 == 0x66 || b0 == 0xf2 || b0 == 0xf3;
+  if (legacy_prefix && b1 == 0x0f) {
+    const auto opcode = b2;
+    const bool is_16byte = opcode == 0x6f || opcode == 0x7f || opcode == 0x10 || opcode == 0x11 ||
+                            opcode == 0x28 || opcode == 0x29 || opcode == 0x57 || opcode == 0xef ||
+                            opcode == 0x6e || opcode == 0x7e;
+    if (is_16byte && (b3 & 0xc7) == 0x05) {
+      modrm_offsets.push_back(i + 3);
+    }
+    return modrm_offsets;
+  }
+  if (b0 == 0x0f) {
+    const auto opcode = b1;
+    const bool is_16byte = opcode == 0x6f || opcode == 0x7f || opcode == 0x10 || opcode == 0x11 ||
+                            opcode == 0x28 || opcode == 0x29 || opcode == 0x57;
+    if (is_16byte && (b2 & 0xc7) == 0x05) {
+      modrm_offsets.push_back(i + 2);
+    }
+    return modrm_offsets;
+  }
+  // 2-byte VEX (C5).
+  if (b0 == 0xc5 && (b3 & 0xc7) == 0x05) {
+    modrm_offsets.push_back(i + 3);
+    return modrm_offsets;
+  }
+  // 3-byte VEX (C4).
+  if (b0 == 0xc4 && (b4 & 0xc7) == 0x05) {
+    modrm_offsets.push_back(i + 4);
+    return modrm_offsets;
+  }
+  return modrm_offsets;
+}
+
+std::vector<data_ref> collect_simd_data_refs(const pe_image& image) {
+  std::vector<data_ref> refs;
+  const std::span<const std::byte> bytes(image.bytes.data(), image.bytes.size());
+  for (const auto& section : image.sections) {
+    if (!is_executable(section) || section.raw_pointer >= image.bytes.size()) {
+      continue;
+    }
+    const auto raw_end = std::min<std::size_t>(
+      image.bytes.size(), static_cast<std::size_t>(section.raw_pointer) + section.raw_size);
+    for (std::size_t file_i = section.raw_pointer; file_i + 8 < raw_end; ++file_i) {
+      for (const auto modrm_offset : simd_operand_offsets(bytes, file_i)) {
+        const auto disp_offset = modrm_offset + 1;
+        if (disp_offset + 4 > raw_end) {
+          continue;
+        }
+        const auto next_rva = section.virtual_address +
+                              static_cast<std::uint32_t>(disp_offset + 4 - section.raw_pointer);
+        const auto target = static_cast<std::int64_t>(next_rva) + signed_disp32(bytes, disp_offset);
+        if (target <= 0 || target > std::numeric_limits<std::uint32_t>::max()) {
+          continue;
+        }
+        const auto target_rva = static_cast<std::uint32_t>(target);
+        const auto target_section = section_for_rva(image, target_rva);
+        if (target_section.empty()) {
+          continue;
+        }
+        const auto file_offset = rva_to_file_offset(image, target_rva);
+        if (!file_offset || *file_offset + 16 > image.bytes.size()) {
+          continue;
+        }
+        refs.push_back({ section.virtual_address +
+                           static_cast<std::uint32_t>(file_i - section.raw_pointer),
+          target_rva });
+      }
+    }
+  }
+  return refs;
+}
+
+void print_mask_scan(const pe_image& image) {
+  std::cout << "\nknown mask scan\n";
+  auto scan_known = [&](const char* label, const auto& known_mask) {
+    const auto* begin = reinterpret_cast<const char*>(image.bytes.data());
+    const auto* end = begin + image.bytes.size();
+    const auto needle = reinterpret_cast<const char*>(known_mask.data());
+    bool any = false;
+    for (auto cursor = begin;;) {
+      cursor = std::search(cursor, end, needle, needle + known_mask.size());
+      if (cursor == end) {
+        break;
+      }
+      const auto file_offset = static_cast<std::uint32_t>(cursor - begin);
+      const auto rva = file_offset_to_rva(image, file_offset).value_or(0);
+      std::cout << "  " << label << " at file=" << hex64(file_offset) << " rva=" << hex64(rva)
+                << " section=" << section_for_rva(image, rva) << '\n';
+      any = true;
+      cursor += known_mask.size();
+    }
+    if (!any) {
+      std::cout << "  " << label << " not found\n";
+    }
+  };
+  scan_known("codec mask (4.1.10.53)", known_codec_key_mask);
+  scan_known("config-cipher mask (4.1.10+ / 4.2.0.53)", known_config_cipher_mask);
+
+  const auto refs = collect_simd_data_refs(image);
+  std::cout << "\nsimd data refs: " << refs.size() << '\n';
+  std::map<std::uint32_t, std::vector<std::uint32_t>> refs_by_target;
+  for (const auto& ref : refs) {
+    refs_by_target[ref.target_rva].push_back(ref.from_rva);
+  }
+
+  std::cout << "\n32-byte constant pairs (two nearby refs to adjacent 16-byte data blocks)\n";
+  std::set<std::uint32_t> reported;
+  std::size_t candidates = 0;
+  for (const auto& [target, froms] : refs_by_target) {
+    if (target % 16 != 0 || reported.contains(target)) {
+      continue;
+    }
+    const auto upper = refs_by_target.find(target + 16);
+    if (upper == refs_by_target.end()) {
+      continue;
+    }
+    bool nearby = false;
+    for (const auto lower_from : froms) {
+      for (const auto upper_from : upper->second) {
+        const auto distance = lower_from > upper_from ? lower_from - upper_from : upper_from - lower_from;
+        if (distance <= 256) {
+          nearby = true;
+          break;
+        }
+      }
+      if (nearby) break;
+    }
+    if (!nearby) continue;
+    reported.insert(target);
+    ++candidates;
+    std::ostringstream hex;
+    const auto file_offset = rva_to_file_offset(image, target);
+    if (!file_offset) continue;
+    hex << std::hex << std::setfill('0');
+    for (std::size_t k = 0; k < 32; ++k) {
+      hex << std::setw(2) << std::to_integer<unsigned int>(image.bytes[*file_offset + k]);
+    }
+    std::cout << "  rva=" << hex64(target) << " from=(";
+    for (std::size_t k = 0; k < froms.size(); ++k) {
+      std::cout << (k ? "," : "") << hex64(froms[k]);
+    }
+    std::cout << ") hex=" << hex.str() << '\n';
+  }
+  std::cout << "  candidates: " << candidates << '\n';
 }
 
 std::vector<std::string> sqlcipher_patterns() {
@@ -542,11 +759,14 @@ std::vector<std::string> message_bridge_patterns() {
 int main(int argc, char** argv) try {
   auto dll_path = default_weixin_dll();
   auto patterns = sqlcipher_patterns();
+  bool mask_scan = false;
   bool path_set = false;
   for (int index = 1; index < argc; ++index) {
     const std::string_view arg(argv[index]);
     if (arg == "--bridge") {
       patterns = message_bridge_patterns();
+    } else if (arg == "--mask") {
+      mask_scan = true;
     } else if (arg == "--pattern") {
       if (++index >= argc) {
         throw std::invalid_argument("--pattern requires a value");
@@ -573,6 +793,11 @@ int main(int argc, char** argv) try {
   std::cout << "image base: " << hex64(image.image_base) << '\n';
   std::cout << "file bytes: " << image.bytes.size() << '\n';
   print_sections(image);
+
+  if (mask_scan) {
+    print_mask_scan(image);
+    return 0;
+  }
 
   const auto strings = find_strings(image, patterns);
   print_hits(image, strings);
