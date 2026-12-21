@@ -240,7 +240,7 @@ void MomentController::downloadMedia()
     setStatus(QStringLiteral("Downloading moment media"));
     DownloadRequest request{
         .posts = posts_,
-        .outputDir = mediaOutputDir_,
+        .outputDir = ksana::ui::accountDirectory(mediaOutputDir_, QStringLiteral("moment-media"), accountSubdirectory_),
         .includeThumbnails = includeThumbnails_,
         .includeLiveVideos = includeLiveVideos_,
         .allowHttpFallback = allowHttpFallback_,
@@ -253,6 +253,13 @@ void MomentController::downloadMedia()
         finishDownload(std::move(result));
     });
     downloadWatcher_->setFuture(QtConcurrent::run(download_moment_media_worker, std::move(request)));
+}
+
+void MomentController::resetAccount(const QString& subdirectory)
+{
+    clear();
+    accountSubdirectory_ = subdirectory;
+    setSnsDbPath({});
 }
 
 void MomentController::clear()

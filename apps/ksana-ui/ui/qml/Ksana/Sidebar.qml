@@ -5,11 +5,15 @@ import QtQuick.Layouts
 Rectangle {
     id: root
 
-    property string activeView: "overview"
+    required property string activeView
+    required property var accounts
+    required property string selectedAccount
+    required property bool accountBusy
     property bool collapsed: false
     readonly property int expandedWidth: 248
     readonly property int collapsedWidth: 56
     signal viewRequested(string view)
+    signal accountRequested(string accountId)
 
     color: "#444341"
 
@@ -78,6 +82,26 @@ Rectangle {
                     onClicked: root.collapsed = true
                 }
             }
+        }
+
+        ComboBox {
+            id: picker
+            objectName: "accountPicker"
+            Layout.fillWidth: true
+            Layout.preferredWidth: 0
+            Layout.minimumWidth: 0
+            Layout.preferredHeight: 54
+            model: root.accounts
+            currentIndex: root.accounts ? root.accounts.indexOf(root.selectedAccount) : -1
+            enabled: count > 1 && !root.accountBusy
+            hoverEnabled: true
+            focusPolicy: Qt.StrongFocus
+            Accessible.name: "微信账号：" + root.selectedAccount
+            ToolTip.text: root.selectedAccount
+            ToolTip.visible: hovered && !popup.visible && !!root.selectedAccount
+            ToolTip.delay: 500
+            onActivated: function(index) { root.accountRequested(textAt(index)) }
+            visible: !root.collapsed
         }
 
         ColumnLayout {

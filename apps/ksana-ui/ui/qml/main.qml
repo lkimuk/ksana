@@ -45,6 +45,8 @@ ApplicationWindow {
         readonly property var messages: messageController
         readonly property var moments: momentController
         readonly property var images: imageRecoveryController
+        readonly property bool accountBusy: database.busy || decryption.busy || messages.busy
+                                            || moments.busy || images.busy
     }
 
     RowLayout {
@@ -55,7 +57,15 @@ ApplicationWindow {
             id: sidebar
             Layout.fillHeight: true
             Layout.preferredWidth: collapsed ? collapsedWidth : expandedWidth
+            enabled: !controllers.database.busy
             activeView: mainWindow.activeView
+            accounts: controllers.database.accountIds
+            selectedAccount: controllers.database.selectedAccount
+            accountBusy: controllers.accountBusy
+            onAccountRequested: function(accountId) {
+                if (!controllers.accountBusy)
+                    controllers.database.selectAccount(accountId)
+            }
             onViewRequested: function(view) {
                 mainWindow.activeView = view
             }
@@ -86,12 +96,15 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
+                enabled: !controllers.database.busy
+
                 K.OverviewPage {
+                    accountBusy: controllers.accountBusy
                     anchors.fill: parent
                     visible: activeView === "overview"
                     databaseController: controllers.database
                     decryptionController: controllers.decryption
-                    onDiscoverDefaultRequested: controllers.database.discoverDefault()
+                    onDiscoverDefaultRequested: controllers.database.discoverFromRoot(controllers.database.rootPath)
                     onChooseRootRequested: rootFolderDialog.open()
                     onOpenViewRequested: function(view) {
                         mainWindow.activeView = view

@@ -18,13 +18,13 @@ class DecryptionController : public QObject {
     Q_PROPERTY(bool saveKeyCache READ saveKeyCache WRITE setSaveKeyCache NOTIFY optionsChanged)
     Q_PROPERTY(bool noScan READ noScan WRITE setNoScan NOTIFY optionsChanged)
     Q_PROPERTY(QString outputDir READ outputDir WRITE setOutputDir NOTIFY optionsChanged)
+    Q_PROPERTY(QString accountOutputDir READ accountOutputDir NOTIFY optionsChanged)
     Q_PROPERTY(QString snapshotDir READ snapshotDir WRITE setSnapshotDir NOTIFY optionsChanged)
     Q_PROPERTY(QString keyCachePath READ keyCachePath WRITE setKeyCachePath NOTIFY optionsChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString keyStatus READ keyStatus NOTIFY keyStatusChanged)
     Q_PROPERTY(QString keyDetail READ keyDetail NOTIFY keyStatusChanged)
     Q_PROPERTY(int keyCacheEntryCount READ keyCacheEntryCount NOTIFY keyStatusChanged)
-    Q_PROPERTY(QStringList keyCacheSummaries READ keyCacheSummaries NOTIFY keyStatusChanged)
     Q_PROPERTY(int cachedKeyCount READ cachedKeyCount NOTIFY keyStatusChanged)
     Q_PROPERTY(int scannedKeyCount READ scannedKeyCount NOTIFY keyStatusChanged)
     Q_PROPERTY(int cacheMissCount READ cacheMissCount NOTIFY keyStatusChanged)
@@ -43,13 +43,14 @@ public:
     [[nodiscard]] bool saveKeyCache() const noexcept;
     [[nodiscard]] bool noScan() const noexcept;
     [[nodiscard]] QString outputDir() const;
+    [[nodiscard]] QString accountOutputDir() const;
+    void setAccountSubdirectory(const QString& subdirectory);
     [[nodiscard]] QString snapshotDir() const;
     [[nodiscard]] QString keyCachePath() const;
     [[nodiscard]] QString status() const;
     [[nodiscard]] QString keyStatus() const;
     [[nodiscard]] QString keyDetail() const;
     [[nodiscard]] int keyCacheEntryCount() const noexcept;
-    [[nodiscard]] QStringList keyCacheSummaries() const;
     [[nodiscard]] int cachedKeyCount() const noexcept;
     [[nodiscard]] int scannedKeyCount() const noexcept;
     [[nodiscard]] int cacheMissCount() const noexcept;
@@ -116,6 +117,7 @@ private:
     bool useKeyCache_ = true;
     bool saveKeyCache_ = true;
     bool noScan_ = false;
+    QString accountSubdirectory_;
     QString outputDir_;
     QString snapshotDir_;
     QString keyCachePath_;
@@ -123,7 +125,6 @@ private:
     QString keyStatus_ = QStringLiteral("Not started");
     QString keyDetail_;
     int keyCacheEntryCount_ = 0;
-    QStringList keyCacheSummaries_;
     int cachedKeyCount_ = 0;
     int scannedKeyCount_ = 0;
     int cacheMissCount_ = 0;

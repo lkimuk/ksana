@@ -49,6 +49,7 @@ public:
     Q_INVOKABLE void loadMoments();
     Q_INVOKABLE void downloadMedia();
     Q_INVOKABLE void clear();
+    void resetAccount(const QString& subdirectory);
 
     struct LoadRequest {
         QString snsDbPath;
@@ -93,6 +94,7 @@ private:
     std::vector<ksana::core::moment_post> posts_;
     bool busy_ = false;
     QString snsDbPath_;
+    QString accountSubdirectory_;
     QString mediaOutputDir_;
     bool includeThumbnails_ = true;
     bool includeLiveVideos_ = true;

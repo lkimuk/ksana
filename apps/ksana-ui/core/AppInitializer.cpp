@@ -53,6 +53,24 @@ void AppInitializer::initializeContext()
     imageRecoveryController_ = new ImageRecoveryController(&engine_);
     windowChrome_ = new WindowChrome(&engine_);
 
+    // Drop old models and paths synchronously before accountReady reaches the views.
+    QObject::connect(databaseController_, &DatabaseController::databasesChanged, &engine_,
+        [db = databaseController_, data = decryptionController_, messages = messageController_,
+            moments = momentController_, images = imageRecoveryController_]() {
+            const auto folder = db->accountSubdirectory();
+            messages->resetAccount(folder);
+            moments->resetAccount(folder);
+            images->clear();
+            images->setAttachRoot({});
+            images->setMessageResourceDbPath({});
+            images->setV2AesKey({});
+            data->clear();
+            data->setAccountSubdirectory(folder);
+            if (!folder.isEmpty()) {
+                data->loadExistingArtifacts(db->databasePaths());
+            }
+        });
+
     auto* context = engine_.rootContext();
     context->setContextProperty(QStringLiteral("appVersion"), QStringLiteral(KSANA_VERSION));
     context->setContextProperty(QStringLiteral("applicationController"), applicationController_);

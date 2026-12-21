@@ -10,8 +10,6 @@ Item {
     property var decryptionController
     property bool active: false
     property bool autoUseArtifactsAfterDecrypt: false
-    property bool autoPrepareAttempted: false
-    property bool existingArtifactsChecked: false
 
     readonly property bool hasDecryptedArtifacts: decryptionController !== null
                                                && decryptionController !== undefined
@@ -50,18 +48,18 @@ Item {
             }
             return
         }
-        if (root.hasDecryptedArtifacts && root.useDecryptedArtifacts(true)) {
-            return
+        if (root.hasDecryptedArtifacts) {
+            root.useDecryptedArtifacts(true)
         }
-        if (root.hasDiscoveredDatabases && !root.existingArtifactsChecked && root.decryptionController) {
-            root.existingArtifactsChecked = true
-            if (root.decryptionController.loadExistingArtifacts(root.databaseController.databasePaths())
-                && root.useDecryptedArtifacts(true)) {
-                return
-            }
-        }
-        if (root.hasDiscoveredDatabases && !root.decryptionBusy && !root.autoPrepareAttempted) {
-            root.decryptDiscoveredFromMoments()
+    }
+
+    Connections {
+        target: root.databaseController
+        function onAccountReady() {
+            momentList.positionViewAtBeginning()
+            root.autoUseArtifactsAfterDecrypt = false
+            if (root.active && root.decryptionController.hasDecryptedSqlites)
+                root.useDecryptedArtifacts(true)
         }
     }
 
@@ -70,10 +68,10 @@ Item {
             return false
         }
         const snsPath = root.decryptionController.artifactPathForRole("moments")
+        root.momentController.snsDbPath = snsPath
         if (snsPath.length <= 0) {
             return false
         }
-        root.momentController.snsDbPath = snsPath
         if (autoLoad && !root.momentController.busy) {
             root.momentController.loadMoments()
         }
@@ -85,27 +83,16 @@ Item {
             root.openViewRequested("decrypt")
             return
         }
-        root.autoPrepareAttempted = true
         root.autoUseArtifactsAfterDecrypt = true
         root.decryptionController.decryptDatabases(root.databaseController.databasePaths())
     }
 
     function refreshMoments() {
-        root.autoPrepareAttempted = false
-        root.existingArtifactsChecked = false
-        if (root.momentController) {
-            root.momentController.clear()
-        }
-        if (root.hasDecryptedArtifacts && root.useDecryptedArtifacts(true)) {
+        if (root.momentController.busy || root.decryptionBusy)
             return
-        }
-        if (root.decryptionController
-            && root.hasDatabaseController
-            && root.decryptionController.loadExistingArtifacts(root.databaseController.databasePaths())
-            && root.useDecryptedArtifacts(true)) {
-            return
-        }
-        root.decryptDiscoveredFromMoments()
+        root.momentController.clear()
+        root.decryptionController.loadExistingArtifacts(root.databaseController.databasePaths())
+        root.useDecryptedArtifacts(true)
     }
 
     Connections {
@@ -115,18 +102,7 @@ Item {
                 return
             }
             root.autoUseArtifactsAfterDecrypt = false
-            if (!root.useDecryptedArtifacts(true) && root.hasDiscoveredDatabases && !root.autoPrepareAttempted) {
-                root.decryptDiscoveredFromMoments()
-            }
-        }
-    }
-
-    Connections {
-        target: root.databaseController
-        function onDatabasesChanged() {
-            if (root.active) {
-                root.ensureMomentsReady()
-            }
+            root.useDecryptedArtifacts(true)
         }
     }
 

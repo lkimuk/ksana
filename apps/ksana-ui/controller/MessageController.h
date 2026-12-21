@@ -62,6 +62,7 @@ public:
     Q_INVOKABLE void loadMessages();
     Q_INVOKABLE void selectConversation(const QString& conversationId);
     Q_INVOKABLE void clear();
+    void resetAccount(const QString& subdirectory);
 
     struct Request {
         QString messageDbPath;
@@ -101,6 +102,7 @@ private:
     QString messageDbPath_;
     QString contactsDbPath_;
     QString headImagesDbPath_;
+    QString accountSubdirectory_;
     QString avatarOutputDir_;
     QString selfUsername_;
     bool groupOnly_ = false;

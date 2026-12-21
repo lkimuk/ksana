@@ -20,8 +20,7 @@ endif()
 
 qt_standard_project_setup(REQUIRES 6.5)
 
-qt_add_executable(ksana-ui
-    main.cpp
+set(KSANA_UI_SOURCES
     core/AppInitializer.cpp
     core/AppInitializer.h
     core/ApplicationController.cpp
@@ -56,6 +55,8 @@ qt_add_executable(ksana-ui
     service/WorkflowRoles.h
 )
 
+qt_add_executable(ksana-ui main.cpp ${KSANA_UI_SOURCES})
+
 set_source_files_properties(ui/qml/main.qml PROPERTIES
     QT_RESOURCE_ALIAS main.qml
 )
@@ -72,31 +73,10 @@ qt_add_qml_module(ksana-ui
 
 add_subdirectory(ui/qml/Ksana)
 
-qt_add_resources(ksana-ui "icons"
-    PREFIX "/icons"
-    BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons"
-    FILES
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/activity.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/archive.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/database.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/folder-open.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/image.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/message.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/minus.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/moments.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/nav-activity.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/nav-brand.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/nav-chevron-right.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/nav-chevron-up.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/nav-message.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/nav-moments.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/nav-settings.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/nav-shield.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/refresh.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/settings.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/shield.svg"
-        "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/x.svg"
-)
+file(GLOB KSANA_UI_ICONS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/*.svg")
+
+qt_add_resources(ksana-ui "icons" PREFIX "/icons"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons" FILES ${KSANA_UI_ICONS})
 
 target_include_directories(ksana-ui PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -117,6 +97,28 @@ target_link_libraries(ksana-ui PRIVATE
 target_compile_definitions(ksana-ui PRIVATE
     KSANA_VERSION="${PROJECT_VERSION}"
 )
+
+if(BUILD_TESTING)
+    find_package(Qt6Test QUIET)
+    if(TARGET Qt6::Test)
+        add_executable(account_switch_tests tests/account_switch_tests.cpp ${KSANA_UI_SOURCES})
+        qt_add_resources(account_switch_tests "test_icons" PREFIX "/icons"
+            BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons" FILES ${KSANA_UI_ICONS})
+        target_include_directories(account_switch_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+        target_link_libraries(account_switch_tests PRIVATE ksana Qt6::Test Qt6::Quick Qt6::QuickControls2
+            Qt6::Concurrent ksana_qml_module ksana_qml_moduleplugin)
+        target_compile_definitions(account_switch_tests PRIVATE KSANA_VERSION="${PROJECT_VERSION}")
+        add_dependencies(account_switch_tests ksana-ui)
+        if(WIN32)
+            add_custom_command(TARGET account_switch_tests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:Qt6::Test>" "$<TARGET_FILE_DIR:account_switch_tests>")
+        endif()
+        add_test(NAME account_switch_tests COMMAND account_switch_tests -o -,txt)
+        set_tests_properties(account_switch_tests PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins")
+    endif()
+endif()
 
 if(WIN32)
     set_target_properties(ksana-ui PROPERTIES

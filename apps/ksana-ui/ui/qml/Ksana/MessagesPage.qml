@@ -10,8 +10,6 @@ Item {
     property var decryptionController
     property bool active: false
     property bool autoUseArtifactsAfterDecrypt: false
-    property bool autoPrepareAttempted: false
-    property bool existingArtifactsChecked: false
 
     readonly property bool hasDecryptedArtifacts: decryptionController !== null
                                                && decryptionController !== undefined
@@ -54,19 +52,17 @@ Item {
             }
             return
         }
-        if (root.hasDecryptedArtifacts) {
+        if (root.hasDecryptedArtifacts)
             root.useDecryptedArtifacts(true)
-            return
-        }
-        if (root.hasDiscoveredDatabases && !root.existingArtifactsChecked && root.decryptionController) {
-            root.existingArtifactsChecked = true
-            if (root.decryptionController.loadExistingArtifacts(root.databaseController.databasePaths())) {
+    }
+
+    Connections {
+        target: root.databaseController
+        function onAccountReady() {
+            conversationList.positionViewAtBeginning()
+            root.autoUseArtifactsAfterDecrypt = false
+            if (root.active && root.decryptionController.hasDecryptedSqlites)
                 root.useDecryptedArtifacts(true)
-                return
-            }
-        }
-        if (root.hasDiscoveredDatabases && !root.decryptionBusy && !root.autoPrepareAttempted) {
-            root.decryptDiscoveredFromMessages()
         }
     }
 
@@ -78,15 +74,9 @@ Item {
         const messagePath = root.decryptionController.artifactPathForRole("message")
         const contactsPath = root.decryptionController.artifactPathForRole("contacts")
         const headImagesPath = root.decryptionController.artifactPathForRole("head-images")
-        if (messagePath.length > 0) {
-            root.messageController.messageDbPath = messagePath
-        }
-        if (contactsPath.length > 0) {
-            root.messageController.contactsDbPath = contactsPath
-        }
-        if (headImagesPath.length > 0) {
-            root.messageController.headImagesDbPath = headImagesPath
-        }
+        root.messageController.messageDbPath = messagePath
+        root.messageController.contactsDbPath = contactsPath
+        root.messageController.headImagesDbPath = headImagesPath
         if (autoLoad && messagePath.length > 0 && !root.messageController.busy) {
             root.messageController.loadMessages()
         }
@@ -107,25 +97,16 @@ Item {
             root.openViewRequested("decrypt")
             return
         }
-        root.autoPrepareAttempted = true
         root.autoUseArtifactsAfterDecrypt = true
         root.decryptionController.decryptDatabases(root.databaseController.databasePaths())
     }
 
     function refreshMessages() {
-        root.autoPrepareAttempted = false
-        root.existingArtifactsChecked = false
-        if (root.messageController) {
-            root.messageController.clear()
-        }
-        if (root.hasDecryptedArtifacts
-            || (root.decryptionController
-                && root.hasDatabaseController
-                && root.decryptionController.loadExistingArtifacts(root.databaseController.databasePaths()))) {
-            root.useDecryptedArtifacts(true)
-        } else {
-            root.decryptDiscoveredFromMessages()
-        }
+        if (root.messageController.busy || root.decryptionBusy)
+            return
+        root.messageController.clear()
+        root.decryptionController.loadExistingArtifacts(root.databaseController.databasePaths())
+        root.useDecryptedArtifacts(true)
     }
 
     function shortTime(value) {
