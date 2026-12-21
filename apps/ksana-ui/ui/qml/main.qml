@@ -74,63 +74,81 @@ ApplicationWindow {
                 }
             }
 
-            Item {
+            ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                spacing: 0
+                K.WorkflowNotice {
+                    id: taskNotice
+                    objectName: "taskNotice"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: K.Theme.margin
+                    Layout.rightMargin: K.Theme.margin
+                    Layout.topMargin: 12
+                    visible: hasRun && (mainWindow.activeView === "overview" || mainWindow.activeView === "decrypt")
+                    controller: controllers.decryption
+                    database: controllers.database
+                    version: appVersion
+                    onCopyRequested: function(summary) { applicationController.copyToClipboard(summary) }
+                }
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumHeight: 0
+                    enabled: !controllers.database.busy
 
-                enabled: !controllers.database.busy
-
-                K.OverviewPage {
-                    accountBusy: controllers.accountBusy
-                    anchors.fill: parent
-                    visible: activeView === "overview"
-                    databaseController: controllers.database
-                    decryptionController: controllers.decryption
-                    onDiscoverDefaultRequested: controllers.database.discoverFromRoot(controllers.database.rootPath)
-                    onChooseRootRequested: rootFolderDialog.open()
-                    onOpenViewRequested: function(view) {
-                        mainWindow.activeView = view
+                    K.OverviewPage {
+                        accountBusy: controllers.accountBusy
+                        anchors.fill: parent
+                        visible: activeView === "overview"
+                        databaseController: controllers.database
+                        decryptionController: controllers.decryption
+                        onDiscoverDefaultRequested: controllers.database.discoverFromRoot(controllers.database.rootPath)
+                        onChooseRootRequested: rootFolderDialog.open()
+                        onOpenViewRequested: function(view) {
+                            mainWindow.activeView = view
+                        }
                     }
-                }
 
-                K.DecryptionPage {
-                    anchors.fill: parent
-                    visible: activeView === "decrypt"
-                    databaseController: controllers.database
-                    decryptionController: controllers.decryption
-                }
-
-                K.MessagesPage {
-                    anchors.fill: parent
-                    visible: activeView === "messages"
-                    active: activeView === "messages"
-                    databaseController: controllers.database
-                    decryptionController: controllers.decryption
-                    messageController: controllers.messages
-                    onOpenViewRequested: function(view) {
-                        mainWindow.activeView = view
+                    K.DecryptionPage {
+                        anchors.fill: parent
+                        visible: activeView === "decrypt"
+                        databaseController: controllers.database
+                        decryptionController: controllers.decryption
                     }
-                }
 
-                K.MomentsPage {
-                    anchors.fill: parent
-                    visible: activeView === "moments"
-                    active: activeView === "moments"
-                    databaseController: controllers.database
-                    decryptionController: controllers.decryption
-                    momentController: controllers.moments
-                    onOpenViewRequested: function(view) {
-                        mainWindow.activeView = view
+                    K.MessagesPage {
+                        anchors.fill: parent
+                        visible: activeView === "messages"
+                        active: activeView === "messages"
+                        databaseController: controllers.database
+                        decryptionController: controllers.decryption
+                        messageController: controllers.messages
+                        onOpenViewRequested: function(view) {
+                            mainWindow.activeView = view
+                        }
                     }
-                }
 
-                K.SettingsPage {
-                    anchors.fill: parent
-                    visible: activeView === "settings"
-                    decryptionController: controllers.decryption
-                    messageController: controllers.messages
-                    momentController: controllers.moments
-                    imageRecoveryController: controllers.images
+                    K.MomentsPage {
+                        anchors.fill: parent
+                        visible: activeView === "moments"
+                        active: activeView === "moments"
+                        databaseController: controllers.database
+                        decryptionController: controllers.decryption
+                        momentController: controllers.moments
+                        onOpenViewRequested: function(view) {
+                            mainWindow.activeView = view
+                        }
+                    }
+
+                    K.SettingsPage {
+                        anchors.fill: parent
+                        visible: activeView === "settings"
+                        decryptionController: controllers.decryption
+                        messageController: controllers.messages
+                        momentController: controllers.moments
+                        imageRecoveryController: controllers.images
+                    }
                 }
             }
 
@@ -138,9 +156,10 @@ ApplicationWindow {
         K.StatusBar {
             Layout.fillWidth: true
             status: controllers.database.busy ? "正在扫描本地数据…"
-                  : controllers.decryption.busy ? "正在处理数据库…"
+                  : taskNotice.running ? taskNotice.summary
                   : controllers.messages.busy ? "正在加载消息…"
                   : controllers.moments.busy ? "正在处理朋友圈数据…"
+                  : taskNotice.hasRun ? "最近一次  ·  " + taskNotice.summary + "  ·  " + taskNotice.stamp
                   : controllers.database.hasDatabases ? "本地数据    /    " + controllers.database.databaseCount + " 个数据库    /    " + controllers.decryption.decryptedCount + " 个可用"
                   : "未找到本地数据"
             version: appVersion

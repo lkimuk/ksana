@@ -94,9 +94,14 @@ public:
         int cachedKeyCount = 0;
         int scannedKeyCount = 0;
         int cacheMissCount = 0;
+        // Stable UI category, independent of raw status text or file paths.
+        QString outcome = QStringLiteral("finished");
     };
 
 signals:
+    // Only explicit runs emit these events, never discovery or loading existing files.
+    void taskStarted(int targets);
+    void taskFinished(int completed, const QString& outcome);
     void busyChanged();
     void optionsChanged();
     void statusChanged();

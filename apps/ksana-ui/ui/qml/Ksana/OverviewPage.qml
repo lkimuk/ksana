@@ -19,7 +19,9 @@ Item {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Theme.margin
-        spacing: 15
+        anchors.topMargin: root.height < 540 ? 10 : Theme.margin
+        anchors.bottomMargin: root.height < 540 ? 10 : Theme.margin
+        spacing: root.height < 540 ? 9 : 15
         PageHeader {
             title: "数据概览"
             detail: root.db.busy ? "正在扫描本地目录…" : root.total ? "当前账号的本地微信数据" : "选择包含微信账号文件夹的根目录"

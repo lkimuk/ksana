@@ -215,6 +215,7 @@ DecryptionController::Result run_decryption(DecryptionController::Request reques
     result.cacheMissCount = static_cast<int>(missing.size());
     if (!missing.empty()) {
         if (request.noScan) {
+            result.outcome = QStringLiteral("cacheMiss");
             result.status = QStringLiteral("Cache misses %1 database(s); process scan disabled")
                 .arg(missing.size());
             result.keyStatus = QStringLiteral("Cache miss");
@@ -235,6 +236,7 @@ DecryptionController::Result run_decryption(DecryptionController::Request reques
     }
 
     if (candidates.empty()) {
+        result.outcome = QStringLiteral("unverified");
         result.status = QStringLiteral("No verified key candidates found");
         result.keyStatus = QStringLiteral("No verified keys");
         result.keyDetail = QStringLiteral("cache keys: %1, scanned keys: %2, cache misses: %3")
@@ -447,6 +449,7 @@ void DecryptionController::decryptDatabases(const QStringList& databasePaths)
     emit keyStatusChanged();
     emit summaryChanged();
     setBusy(true);
+    emit taskStarted(targetCount_);
     setStatus(QStringLiteral("Preparing decryption"));
 
     QPointer<DecryptionController> self(this);
@@ -472,9 +475,19 @@ void DecryptionController::decryptDatabases(const QStringList& databasePaths)
 
     watcher_ = new QFutureWatcher<Result>(this);
     connect(watcher_, &QFutureWatcher<Result>::finished, this, [this]() {
-        auto result = watcher_->result();
-        watcher_->deleteLater();
+        auto* completed = watcher_;
         watcher_ = nullptr;
+        completed->deleteLater();
+        Result result;
+        try {
+            result = completed->result();
+        }
+        catch (...) {
+            // Exception text can contain local paths or sensitive data.
+            result.targetCount = targetCount_;
+            result.status = QStringLiteral("任务异常结束，未能取得处理结果");
+            result.outcome = QStringLiteral("interrupted");
+        }
         finish(std::move(result));
     });
     watcher_->setFuture(QtConcurrent::run(run_decryption, std::move(request)));
@@ -623,7 +636,6 @@ void DecryptionController::refreshKeyCacheEntryCount()
 
 void DecryptionController::finish(Result result)
 {
-    setBusy(false);
     targetCount_ = result.targetCount;
     decryptedCount_ = result.decryptedCount;
     cachedKeyCount_ = result.cachedKeyCount;
@@ -634,6 +646,8 @@ void DecryptionController::finish(Result result)
     artifactModel_.setEntries(std::move(result.artifacts));
     refreshKeyCacheEntryCount();
     setStatus(result.status);
+    setBusy(false);
     emit keyStatusChanged();
     emit summaryChanged();
+    emit taskFinished(decryptedCount_, result.outcome);
 }

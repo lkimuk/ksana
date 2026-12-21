@@ -7,7 +7,6 @@ Item {
     required property var decryptionController
     required property var databaseController
     readonly property var stateData: decryptionController
-    readonly property bool failed: !stateData.busy && stateData.targetCount > 0 && !stateData.decryptedCount
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Theme.margin
@@ -80,13 +79,6 @@ Item {
                     StatTile { label: "可用"; value: root.stateData.decryptedCount; Layout.fillWidth: true }
                 }
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
-                WorkflowNotice {
-                    Layout.fillWidth: true
-                    visible: root.failed
-                    tone: "warning"
-                    title: "未生成可用的数据库"
-                    detail: root.stateData.status
-                }
                 ArtifactListView {
                     Layout.fillWidth: true
                     Layout.fillHeight: true

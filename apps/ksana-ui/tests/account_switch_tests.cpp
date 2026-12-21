@@ -88,7 +88,62 @@ private slots:
         db->discoverFromRoot(source);
         QTRY_VERIFY(!db->busy());
         QCOMPARE(data->decryptedCount(), 2);
+
+        // Loading existing files is not a run. Exercise feedback with synthetic UI
+        // events only, without invoking any database processing or the clipboard.
+        auto* notice = window->findChild<QQuickItem*>("taskNotice");
+        QVERIFY(notice);
+        QVERIFY(!notice->isVisible());
+        data->taskStarted(2);
+        QTRY_VERIFY(notice->isVisible());
+        QCOMPARE(notice->property("phase").toString(), "running");
+        QCOMPARE(notice->property("account").toString(), first);
+        QTRY_VERIFY(notice->property("elapsed").toDouble() > 0);
+        data->taskFinished(0, "unverified");
+        QCOMPARE(notice->property("phase").toString(), "failed");
+        QVERIFY(!notice->property("reason").toString().isEmpty());
+        QVERIFY(!notice->property("stamp").toString().isEmpty());
+        const auto elapsed = notice->property("elapsed").toDouble();
+        window->resize(980, 620);
+        QTRY_VERIFY(notice->width() > 0 && notice->height() >= 60);
+        const auto screenshots = qEnvironmentVariable("KSANA_UI_TEST_SCREENSHOTS");
+        if (!screenshots.isEmpty()) {
+            QTest::qWait(150);
+            QVERIFY(window->grabWindow().save(QDir(screenshots).filePath("overview-failed.png")));
+        }
+        window->setProperty("activeView", "decrypt");
+        QVERIFY(notice->isVisible());
+        QCOMPARE(notice->property("elapsed").toDouble(), elapsed);
+        data->taskStarted(2);
+        QCOMPARE(notice->property("finishedAt").toDouble(), 0.0);
+        data->taskFinished(1, "finished");
+        QCOMPARE(notice->property("phase").toString(), "partial");
+        QVERIFY(notice->property("summary").toString().contains("1 / 2"));
+        if (!screenshots.isEmpty()) {
+            QTest::qWait(150);
+            QVERIFY(window->grabWindow().save(QDir(screenshots).filePath("details-partial.png")));
+        }
+        data->taskStarted(2);
+        data->taskFinished(2, "finished");
+        QCOMPARE(notice->property("phase").toString(), "success");
+        QVERIFY(notice->property("reason").toString().isEmpty());
+        data->taskStarted(2);
+        data->taskFinished(0, "interrupted");
+        QCOMPARE(notice->property("phase").toString(), "interrupted");
+        data->taskStarted(20);
+        data->taskFinished(0, "cacheMiss");
+        QCOMPARE(notice->property("phase").toString(), "failed");
+        QVERIFY(notice->property("summary").toString().contains("0 / 20"));
+        QVERIFY(!notice->property("reason").toString().isEmpty());
+        data->taskStarted(2);
+        data->taskFinished(0, "private-error:" + source + first);
+        const auto diagnostic = notice->property("diagnostic").toString();
+        QVERIFY(diagnostic.contains("0 / 2"));
+        QVERIFY(!diagnostic.contains(first));
+        QVERIFY(!diagnostic.contains(temp.path()));
+        QVERIFY(!diagnostic.contains("private-error"));
         window->setProperty("activeView", "messages");
+        QVERIFY(!notice->isVisible());
         QTRY_VERIFY(!messages->busy());
         QCOMPARE(messages->exportedCount(), 1);
         auto* search = window->findChild<QQuickItem*>("conversationSearch");
@@ -104,6 +159,9 @@ private slots:
         picker->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_Down);
         QTRY_COMPARE(db->selectedAccount(), second);
+        QCOMPARE(notice->property("phase").toString(), "idle");
+        QVERIFY(notice->property("account").toString().isEmpty());
+        QVERIFY(!notice->property("hasRun").toBool());
         QVERIFY(data->accountOutputDir() != firstDir);
         QVERIFY(!data->hasDecryptedSqlites());
         QVERIFY(!data->busy());
