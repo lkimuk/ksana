@@ -121,6 +121,7 @@ if(BUILD_TESTING)
 endif()
 
 if(WIN32)
+    target_sources(ksana-ui PRIVATE resources/ksana.rc)
     set_target_properties(ksana-ui PROPERTIES
         WIN32_EXECUTABLE $<$<CONFIG:Release>:TRUE>
     )
