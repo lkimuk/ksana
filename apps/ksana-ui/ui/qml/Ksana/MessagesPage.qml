@@ -59,6 +59,7 @@ Item {
     Connections {
         target: root.databaseController
         function onAccountReady() {
+            search.clear()
             conversations.positionViewAtBeginning()
             root.autoUseArtifactsAfterDecrypt = false
             if (root.active && root.decryptionController.hasDecryptedSqlites)
@@ -130,6 +131,7 @@ Item {
     }
 
     readonly property bool working: decryptionBusy || messageController.busy
+    readonly property string query: search.text.trim().toLowerCase()
     RowLayout {
         anchors.fill: parent
         spacing: 0
@@ -148,6 +150,20 @@ Item {
                     UiText { text: root.conversationCount ? root.conversationCount + " 个会话" : ""; font.pixelSize: 12; color: Theme.muted; Layout.fillWidth: true }
                     IconButton { glyph: "sync"; hint: "刷新消息"; enabled: !root.working && root.hasDiscoveredDatabases; onClicked: root.refreshMessages() }
                 }
+                SearchBox {
+                    id: search
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 14
+                    Layout.rightMargin: 14
+                    Layout.bottomMargin: 13
+                    placeholderText: "搜索会话名称或最近消息"
+                    enabled: root.conversationCount > 0
+                    objectName: "conversationSearch"
+                    onTextChanged: {
+                        root.messageController.filterConversations(text)
+                        conversations.positionViewAtBeginning()
+                    }
+                }
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
                 ListView {
                     id: conversations
@@ -156,7 +172,7 @@ Item {
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: ScrollBar {}
-                    model: root.messageController.conversationModel
+                    model: root.messageController.filteredConversations
                     delegate: AbstractButton {
                         id: conversation
                         readonly property bool selected: root.messageController.selectedConversationId === model.conversationId
@@ -188,8 +204,8 @@ Item {
                     }
                     EmptyStatePanel {
                         visible: conversations.count === 0
-                        glyph: "chat"
-                        title: root.working ? "正在加载…" : "暂无会话"
+                        glyph: root.query ? "search" : "chat"
+                        title: root.working ? "正在加载…" : root.query ? "没有匹配的会话" : "暂无会话"
                     }
                 }
             }

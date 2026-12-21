@@ -25,6 +25,7 @@ public:
         LastTimeRole,
         MessageCountRole,
         GroupRole,
+        SearchRole,
     };
 
     explicit ChatConversationListModel(QObject* parent = nullptr);

@@ -223,6 +223,9 @@ MessageController::MessageController(QObject* parent)
     : QObject(parent)
     , avatarOutputDir_(ksana::ui::defaultWorkspacePath(QStringLiteral("avatars")))
 {
+    filteredConversations_.setSourceModel(&conversationModel_);
+    filteredConversations_.setFilterRole(ChatConversationListModel::SearchRole);
+    filteredConversations_.setFilterCaseSensitivity(Qt::CaseInsensitive);
 }
 
 MessageController::~MessageController()
