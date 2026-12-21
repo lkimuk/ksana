@@ -30,6 +30,11 @@ QtObject {
     readonly property color success: dark ? "#82d3b0" : "#18734d"
     readonly property color warning: dark ? "#edbd78" : "#965906"
     readonly property color failure: dark ? "#fa9494" : "#ad303b"
+    readonly property color heatmap0: dark ? "#262c33" : "#ebedf0"
+    readonly property color heatmap1: dark ? "#0e4429" : "#9be9a8"
+    readonly property color heatmap2: dark ? "#006d32" : "#40c463"
+    readonly property color heatmap3: dark ? "#26a641" : "#30a14e"
+    readonly property color heatmap4: dark ? "#39d353" : "#216e39"
     readonly property string family: Qt.platform.os === "windows" ? "Microsoft YaHei UI" : Application.font.family
     readonly property string mono: Qt.platform.os === "windows" ? "Consolas" : "monospace"
     readonly property int margin: 18

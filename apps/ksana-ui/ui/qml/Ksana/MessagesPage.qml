@@ -132,6 +132,273 @@ Item {
 
     readonly property bool working: decryptionBusy || messageController.busy
     readonly property string query: search.text.trim().toLowerCase()
+
+    function heatmapColor(level) {
+        if (level <= 0)
+            return Theme.heatmap0
+        if (level === 1)
+            return Theme.heatmap1
+        if (level === 2)
+            return Theme.heatmap2
+        if (level === 3)
+            return Theme.heatmap3
+        return Theme.heatmap4
+    }
+
+    Menu {
+        id: conversationMenu
+        property string targetId: ""
+        property string targetTitle: ""
+        padding: 4
+        background: Rectangle {
+            implicitWidth: 176
+            color: Theme.panel
+            border.color: Theme.line
+            radius: Theme.radius
+        }
+        MenuItem {
+            id: heatmapMenuItem
+            text: "查看聊天热力图"
+            implicitHeight: 34
+            padding: 0
+            hoverEnabled: true
+            contentItem: Item {
+                UiText {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: heatmapMenuItem.text
+                    font.pixelSize: 13
+                }
+            }
+            background: Rectangle {
+                color: heatmapMenuItem.highlighted ? Theme.hover : "transparent"
+                radius: 4
+            }
+            onClicked: {
+                conversationMenu.close()
+                root.messageController.openHeatmap(conversationMenu.targetId, conversationMenu.targetTitle)
+                heatmapDialog.open()
+            }
+        }
+    }
+
+    Popup {
+        id: heatmapDialog
+        objectName: "heatmapDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(948, root.width - 24)
+        height: heatmapContent.implicitHeight + topPadding + bottomPadding
+        padding: 20
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle {
+            color: Theme.panel
+            border.color: Theme.line
+            radius: 10
+        }
+        Overlay.modal: Rectangle { color: "#99000000" }
+        onClosed: {
+            heatmapDialog.hoverText = ""
+            root.messageController.clearHeatmap()
+        }
+
+        property string hoverText: ""
+        readonly property int cellGap: 3
+        readonly property int cellSize: Math.max(6, Math.min(13,
+            Math.floor((width - 40 - 26 - 52 * cellGap) / 53)))
+        readonly property int gridWidth: 53 * cellSize + 52 * cellGap
+        readonly property int gridHeight: 7 * cellSize + 6 * cellGap
+        readonly property var weekdayLabels: [
+            { row: 0, text: "一" },
+            { row: 2, text: "三" },
+            { row: 4, text: "五" }
+        ]
+        readonly property var legendColors: [
+            Theme.heatmap0, Theme.heatmap1, Theme.heatmap2, Theme.heatmap3, Theme.heatmap4
+        ]
+
+        contentItem: ColumnLayout {
+            id: heatmapContent
+            spacing: 12
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 10
+                Glyph { name: "activity"; color: Theme.accent; size: 18 }
+                ColumnLayout {
+                    spacing: 2
+                    UiText {
+                        text: root.messageController.heatmapTitle
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                    }
+                    UiText {
+                        text: root.messageController.heatmapRangeText
+                        font.pixelSize: 11
+                        color: Theme.muted
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                IconButton {
+                    glyph: "x"
+                    hint: "关闭"
+                    onClicked: heatmapDialog.close()
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 16
+                UiText {
+                    text: root.messageController.heatmapBusy
+                        ? "正在统计…"
+                        : "共 " + root.messageController.heatmapTotalCount + " 条消息"
+                    font.pixelSize: 12
+                    color: Theme.secondary
+                }
+                UiText {
+                    visible: !root.messageController.heatmapBusy
+                    text: "活跃 " + root.messageController.heatmapActiveDays + " 天"
+                    font.pixelSize: 12
+                    color: Theme.secondary
+                }
+                UiText {
+                    visible: !root.messageController.heatmapBusy
+                    text: "单日最多 " + root.messageController.heatmapMaxCount + " 条"
+                    font.pixelSize: 12
+                    color: Theme.secondary
+                }
+                UiText {
+                    visible: !root.messageController.heatmapBusy
+                    text: "最长连续 " + root.messageController.heatmapLongestStreak + " 天"
+                    font.pixelSize: 12
+                    color: Theme.secondary
+                }
+                Item { Layout.fillWidth: true }
+                UiText {
+                    text: heatmapDialog.hoverText
+                    font.pixelSize: 12
+                }
+            }
+            Item {
+                id: heatmapGridArea
+                Layout.alignment: Qt.AlignHCenter
+                implicitWidth: 26 + heatmapDialog.gridWidth
+                implicitHeight: monthRow.height + 5 + heatmapDialog.gridHeight
+
+                Item {
+                    id: monthRow
+                    x: 26
+                    width: heatmapDialog.gridWidth
+                    height: 15
+                    Repeater {
+                        model: root.messageController.heatmapMonthLabels
+                        delegate: UiText {
+                            x: modelData.column * (heatmapDialog.cellSize + heatmapDialog.cellGap)
+                            text: modelData.text
+                            font.pixelSize: 11
+                            color: Theme.muted
+                        }
+                    }
+                }
+                Item {
+                    y: monthRow.height + 5
+                    width: 26
+                    height: heatmapDialog.gridHeight
+                    Repeater {
+                        model: heatmapDialog.weekdayLabels
+                        delegate: UiText {
+                            y: modelData.row * (heatmapDialog.cellSize + heatmapDialog.cellGap) - 1
+                            width: 22
+                            horizontalAlignment: Text.AlignRight
+                            text: modelData.text
+                            font.pixelSize: 10
+                            color: Theme.muted
+                        }
+                    }
+                }
+                Grid {
+                    id: heatmapGrid
+                    objectName: "heatmapGrid"
+                    x: 26
+                    y: monthRow.height + 5
+                    flow: Grid.TopToBottom
+                    rows: 7
+                    columnSpacing: heatmapDialog.cellGap
+                    rowSpacing: heatmapDialog.cellGap
+                    Repeater {
+                        model: root.messageController.heatmapCells
+                        delegate: Rectangle {
+                            id: heatmapCell
+                            width: heatmapDialog.cellSize
+                            height: heatmapDialog.cellSize
+                            radius: 2
+                            color: modelData.future ? "transparent" : root.heatmapColor(modelData.level)
+                            border.width: cellHover.containsMouse && !modelData.future ? 1 : 0
+                            border.color: Theme.ink
+                            MouseArea {
+                                id: cellHover
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                acceptedButtons: Qt.NoButton
+                                onEntered: {
+                                    if (modelData.future)
+                                        return
+                                    heatmapDialog.hoverText = modelData.date + " · "
+                                        + (modelData.count > 0 ? modelData.count + " 条消息" : "无消息")
+                                }
+                                onExited: heatmapDialog.hoverText = ""
+                            }
+                        }
+                    }
+                }
+                Item {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    y: monthRow.height + 5
+                    height: heatmapDialog.gridHeight
+                    visible: root.messageController.heatmapBusy
+                    Rectangle {
+                        anchors.fill: parent
+                        color: Theme.panel
+                        opacity: 0.82
+                        radius: 4
+                    }
+                    UiText {
+                        anchors.centerIn: parent
+                        text: "正在统计聊天频率…"
+                        font.pixelSize: 13
+                        color: Theme.secondary
+                    }
+                }
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.fillWidth: false
+                Layout.preferredWidth: heatmapGridArea.implicitWidth
+                spacing: 4
+                UiText {
+                    Layout.fillWidth: true
+                    text: root.messageController.heatmapError
+                    font.pixelSize: 12
+                    color: Theme.failure
+                }
+                UiText { text: "少"; font.pixelSize: 11; color: Theme.muted }
+                Repeater {
+                    model: heatmapDialog.legendColors
+                    delegate: Rectangle {
+                        implicitWidth: heatmapDialog.cellSize - 1
+                        implicitHeight: implicitWidth
+                        radius: 2
+                        color: modelData
+                    }
+                }
+                UiText { text: "多"; font.pixelSize: 11; color: Theme.muted }
+            }
+        }
+    }
+
     RowLayout {
         anchors.fill: parent
         spacing: 0
@@ -184,6 +451,17 @@ Item {
                         hoverEnabled: true
                         Accessible.name: model.title
                         onClicked: root.messageController.selectConversation(model.conversationId)
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: (eventPoint) => {
+                                if (model.group)
+                                    return
+                                conversationMenu.targetId = model.conversationId
+                                conversationMenu.targetTitle = model.title
+                                const point = conversation.mapToItem(root, eventPoint.position.x, eventPoint.position.y)
+                                conversationMenu.popup(root, point.x, point.y)
+                            }
+                        }
                         background: Rectangle {
                             color: conversation.selected ? Theme.selected : conversation.hovered || conversation.visualFocus ? Theme.hover : "transparent"
                         }

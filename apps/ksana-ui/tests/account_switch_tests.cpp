@@ -4,6 +4,7 @@
 #include "controller/MomentController.h"
 #include "core/AppInitializer.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -77,12 +78,13 @@ private slots:
             sqlite3* sqlite = nullptr;
             QCOMPARE(sqlite3_open(path.toUtf8().constData(), &sqlite), SQLITE_OK);
             const auto sql = sources[i].endsWith("sns.db")
-                ? "CREATE TABLE SnsTimeLine(snsId TEXT,tid TEXT,userName TEXT,nickName TEXT,createTime INTEGER,type INTEGER,contentDesc BLOB,objectDesc BLOB);"
-                  "INSERT INTO SnsTimeLine VALUES('1','t1','alice','Alice',100,1,'example',x'');"
-                : "CREATE TABLE Name2Id(user_name TEXT); INSERT INTO Name2Id VALUES('alice');"
+                ? QStringLiteral("CREATE TABLE SnsTimeLine(snsId TEXT,tid TEXT,userName TEXT,nickName TEXT,createTime INTEGER,type INTEGER,contentDesc BLOB,objectDesc BLOB);"
+                  "INSERT INTO SnsTimeLine VALUES('1','t1','alice','Alice',100,1,'example',x'');")
+                : QStringLiteral("CREATE TABLE Name2Id(user_name TEXT); INSERT INTO Name2Id VALUES('alice');"
                   "CREATE TABLE Msg_0(local_id INTEGER,msgSvrId INTEGER,talkerId INTEGER,real_sender_id INTEGER,isSend INTEGER,createTime INTEGER,type INTEGER,subType INTEGER,strTalker TEXT,strSender TEXT,content BLOB,bytesExtra BLOB);"
-                  "INSERT INTO Msg_0 VALUES(1,100,1,1,0,300,1,0,'alice','alice','example',x'');";
-            QCOMPARE(sqlite3_exec(sqlite, sql, nullptr, nullptr, nullptr), SQLITE_OK);
+                  "INSERT INTO Msg_0 VALUES(1,100,1,1,0,%1,1,0,'alice','alice','example',x'');")
+                      .arg(QDateTime::currentSecsSinceEpoch());
+            QCOMPARE(sqlite3_exec(sqlite, sql.toUtf8().constData(), nullptr, nullptr, nullptr), SQLITE_OK);
             sqlite3_close(sqlite);
         }
         db->discoverFromRoot(source);
@@ -97,6 +99,47 @@ private slots:
         QCOMPARE(messages->filteredConversations()->rowCount(), 0);
         search->setProperty("text", "EXAMPLE");
         QCOMPARE(messages->filteredConversations()->rowCount(), 1);
+        messages->openHeatmap("alice", "Alice");
+        QTRY_VERIFY(!messages->heatmapBusy());
+        QVERIFY2(messages->heatmapError().isEmpty(), qPrintable(messages->heatmapError()));
+        QCOMPARE(messages->heatmapConversationId(), QStringLiteral("alice"));
+        QCOMPARE(messages->heatmapTitle(), QStringLiteral("Alice"));
+        QCOMPARE(messages->heatmapCells().size(), 371);
+        QCOMPARE(messages->heatmapTotalCount(), 1);
+        QCOMPARE(messages->heatmapActiveDays(), 1);
+        QCOMPARE(messages->heatmapMaxCount(), 1);
+        QCOMPARE(messages->heatmapLongestStreak(), 1);
+        QVERIFY(!messages->heatmapMonthLabels().isEmpty());
+        const auto today = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+        bool foundToday = false;
+        for (const auto& value : messages->heatmapCells()) {
+            const auto cell = value.toMap();
+            if (cell.value(QStringLiteral("date")).toString() == today) {
+                QCOMPARE(cell.value(QStringLiteral("count")).toInt(), 1);
+                QVERIFY(cell.value(QStringLiteral("level")).toInt() > 0);
+                foundToday = true;
+            }
+        }
+        QVERIFY(foundToday);
+        messages->clearHeatmap();
+        QVERIFY(messages->heatmapConversationId().isEmpty());
+        QVERIFY(messages->heatmapCells().isEmpty());
+        messages->openHeatmap("alice", "Alice");
+        QTRY_VERIFY(!messages->heatmapBusy());
+        auto* heatmapPopup = window->findChild<QObject*>("heatmapDialog");
+        QVERIFY2(heatmapPopup, "heatmap popup should be exposed");
+        QVERIFY(QMetaObject::invokeMethod(heatmapPopup, "open"));
+        auto* heatmapGrid = window->findChild<QQuickItem*>("heatmapGrid");
+        QTRY_VERIFY(heatmapGrid && heatmapGrid->isVisible());
+        const auto heatmapScreenshots = qEnvironmentVariable("KSANA_UI_TEST_SCREENSHOTS");
+        if (!heatmapScreenshots.isEmpty()) {
+            QTest::qWait(200);
+            QVERIFY(window->grabWindow().save(QDir(heatmapScreenshots).filePath("messages-heatmap.png")));
+        }
+        QVERIFY(QMetaObject::invokeMethod(heatmapPopup, "close"));
+        QTRY_VERIFY(messages->heatmapConversationId().isEmpty());
+        messages->openHeatmap("alice", "Alice");
+        QTRY_VERIFY(!messages->heatmapBusy());
         window->setProperty("activeView", "moments");
         QTRY_VERIFY(!moments->busy());
         QCOMPARE(moments->postCount(), 1);
