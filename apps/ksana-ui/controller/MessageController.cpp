@@ -331,7 +331,8 @@ void MessageController::loadMessages()
         .messageDbPath = messageDbPath_,
         .contactsDbPath = contactsDbPath_,
         .headImagesDbPath = headImagesDbPath_,
-        .avatarOutputDir = avatarOutputDir_,
+        .avatarOutputDir = avatarOutputDir_.isEmpty() ? QString{} :
+            ksana::ui::accountDirectory(avatarOutputDir_, QStringLiteral("avatars"), accountSubdirectory_),
         .selfUsername = selfUsername_,
         .groupOnly = groupOnly_,
         .limitPerTable = limitPerTable_,
@@ -353,6 +354,16 @@ void MessageController::selectConversation(const QString& conversationId)
     }
     selectedConversationId_ = conversationId;
     updateThreadMessages();
+}
+
+void MessageController::resetAccount(const QString& subdirectory)
+{
+    clear();
+    accountSubdirectory_ = subdirectory;
+    setMessageDbPath({});
+    setContactsDbPath({});
+    setHeadImagesDbPath({});
+    setSelfUsername({});
 }
 
 void MessageController::clear()

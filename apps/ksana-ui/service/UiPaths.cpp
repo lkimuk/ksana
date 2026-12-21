@@ -41,6 +41,12 @@ QString defaultWorkspacePath(const QString& leafName)
     return QDir::fromNativeSeparators(QDir(defaultWorkspaceOutputPath()).filePath(leafName));
 }
 
+QString accountDirectory(const QString& root, const QString& defaultLeaf, const QString& subdirectory)
+{
+    const auto base = root.trimmed().isEmpty() ? defaultWorkspacePath(defaultLeaf) : root.trimmed();
+    return subdirectory.isEmpty() ? base : QDir(base).filePath(subdirectory);
+}
+
 QString fileNameFromPath(const QString& path)
 {
     return QFileInfo(path).fileName();

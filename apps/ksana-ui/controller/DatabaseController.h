@@ -17,6 +17,7 @@ class DatabaseController : public QObject {
     Q_PROPERTY(bool hasDatabases READ hasDatabases NOTIFY databasesChanged)
     Q_PROPERTY(int accountCount READ accountCount NOTIFY databasesChanged)
     Q_PROPERTY(QStringList accountIds READ accountIds NOTIFY databasesChanged)
+    Q_PROPERTY(QString selectedAccount READ selectedAccount NOTIFY databasesChanged)
     Q_PROPERTY(QVariantList accountSummaries READ accountSummaries NOTIFY databasesChanged)
     Q_PROPERTY(QVariantList storageSummaries READ storageSummaries NOTIFY databasesChanged)
     Q_PROPERTY(int databaseCount READ databaseCount NOTIFY databasesChanged)
@@ -40,6 +41,9 @@ public:
     [[nodiscard]] bool hasDatabases() const noexcept;
     [[nodiscard]] int accountCount() const noexcept;
     [[nodiscard]] QStringList accountIds() const;
+    [[nodiscard]] QString selectedAccount() const { return selectedAccount_; }
+    [[nodiscard]] QString accountSubdirectory() const;
+    Q_INVOKABLE void selectAccount(const QString& accountId);
     [[nodiscard]] QVariantList accountSummaries() const;
     [[nodiscard]] QVariantList storageSummaries() const;
     [[nodiscard]] int databaseCount() const noexcept;
@@ -60,6 +64,7 @@ public:
 signals:
     void busyChanged();
     void databasesChanged();
+    void accountReady();
     void rootPathChanged();
     void statusChanged();
 
@@ -70,10 +75,13 @@ private:
     void finishDiscovery(DiscoveryResult result);
     [[nodiscard]] const DatabaseListEntry* entryForRole(const QString& role) const;
 
+    void applyAccount(const QString& accountId);
+    [[nodiscard]] QString rootKey() const;
     DatabaseListModel databaseModel_;
     QFutureWatcher<DiscoveryResult>* watcher_ = nullptr;
     bool busy_ = false;
-    int accountCount_ = 0;
+    QVector<DatabaseListEntry> allEntries_;
+    QString selectedAccount_;
     QString rootPath_;
     QString status_;
 };

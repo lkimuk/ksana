@@ -5,6 +5,7 @@ import QtQuick.Layouts
 Item {
     id: root
 
+    required property bool accountBusy
     property var databaseController
     property var decryptionController
     readonly property bool hasDatabaseController: databaseController !== null && databaseController !== undefined
@@ -22,7 +23,6 @@ Item {
     readonly property int decryptedCount: hasDecryptionController ? decryptionController.decryptedCount : 0
     readonly property int keyCandidateCount: cachedKeyCount + scannedKeyCount
     readonly property var accountIds: hasDatabaseController ? databaseController.accountIds : []
-    readonly property var keyCacheSummaries: hasDecryptionController ? decryptionController.keyCacheSummaries : []
     readonly property string activeSourcePath: {
         if (!hasDatabaseController) {
             return ""
@@ -30,8 +30,8 @@ Item {
         return databaseController.rootPath.length > 0 ? databaseController.rootPath : databaseController.defaultRootPath
     }
     readonly property string outputPath: {
-        if (hasDecryptionController && decryptionController.outputDir.length > 0) {
-            return decryptionController.outputDir
+        if (hasDecryptionController && decryptionController.accountOutputDir.length > 0) {
+            return decryptionController.accountOutputDir
         }
         return applicationController.defaultOutputDirectory()
     }
@@ -118,7 +118,7 @@ Item {
             PrimaryButton {
                 text: root.databaseBusy ? "Scanning" : "Scan"
                 iconSource: "qrc:/icons/refresh.svg"
-                enabled: root.hasDatabaseController && !root.databaseBusy
+                enabled: root.hasDatabaseController && !root.accountBusy
                 onClicked: root.discoverDefaultRequested()
             }
 
@@ -126,7 +126,7 @@ Item {
                 text: "Choose"
                 iconSource: "qrc:/icons/folder-open.svg"
                 secondary: true
-                enabled: root.hasDatabaseController && !root.databaseBusy
+                enabled: root.hasDatabaseController && !root.accountBusy
                 onClicked: root.chooseRootRequested()
             }
         }
@@ -137,8 +137,8 @@ Item {
 
             StatTile {
                 Layout.fillWidth: true
-                label: "Accounts"
-                value: root.accountCount
+                label: "当前账号"
+                valueText: root.databaseController.selectedAccount || "—"
                 accent: "#6fa8c9"
             }
 
@@ -159,7 +159,7 @@ Item {
             StatTile {
                 Layout.fillWidth: true
                 label: "Decrypted"
-                valueText: root.decryptedCount + " / " + (root.hasDecryptionController ? root.decryptionController.targetCount : 0)
+                valueText: root.decryptedCount + " / " + root.databaseCount
                 accent: root.hasDecryptedArtifacts ? "#d29a45" : "#7a7480"
             }
         }
@@ -288,7 +288,7 @@ Item {
                     }
 
                     Text {
-                        text: "Key cache"
+                        text: "共享缓存（所有账号）"
                         color: "#f3f0e8"
                         font.pixelSize: 13
                         font.weight: Font.DemiBold
@@ -301,45 +301,6 @@ Item {
                         color: root.keyCacheEntryCount > 0 ? "#d29a45" : "#8c8995"
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        visible: root.keyCacheEntryCount > 0
-
-                        Repeater {
-                            model: root.keyCacheSummaries
-
-                            delegate: Rectangle {
-                                visible: index < 3
-                                Layout.fillWidth: true
-                                implicitHeight: 28
-                                radius: 6
-                                color: "#18181d"
-                                border.color: "#34333b"
-
-                                Text {
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    anchors.leftMargin: 9
-                                    anchors.rightMargin: 9
-                                    text: modelData
-                                    color: "#ded9e6"
-                                    font.family: "Consolas"
-                                    font.pixelSize: 11
-                                    elide: Text.ElideMiddle
-                                }
-                            }
-                        }
-                    }
-
-                    Text {
-                        visible: root.keyCacheEntryCount > 3
-                        text: "+" + (root.keyCacheEntryCount - 3) + " more cached key(s)"
-                        color: "#8c8995"
-                        font.pixelSize: 11
                     }
 
                     Rectangle {

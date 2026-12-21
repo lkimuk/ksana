@@ -55,24 +55,6 @@ QString wal_summary(const ksana::core::database_wal_merge_result& result)
     return QStringLiteral("wal found; no committed frames");
 }
 
-QString masked_hex(std::string hex)
-{
-    if (hex.size() <= 18) {
-        return QString::fromStdString(hex);
-    }
-    return QStringLiteral("%1...%2")
-        .arg(QString::fromStdString(hex.substr(0, 8)))
-        .arg(QString::fromStdString(hex.substr(hex.size() - 8)));
-}
-
-QString cache_entry_summary(int index, const ksana::core::key_cache_entry& entry)
-{
-    return QStringLiteral("#%1 salt %2  key %3")
-        .arg(index + 1, 2, 10, QLatin1Char('0'))
-        .arg(masked_hex(entry.salt.to_hex()))
-        .arg(masked_hex(entry.key.to_hex()));
-}
-
 std::vector<std::filesystem::path> to_paths(const QStringList& values)
 {
     std::vector<std::filesystem::path> paths;
@@ -324,7 +306,6 @@ DecryptionController::DecryptionController(QObject* parent)
     , keyCachePath_(ksana::ui::defaultWorkspacePath(QStringLiteral("ksana_key_cache.txt")))
     , status_(QStringLiteral("Ready"))
 {
-    refreshKeyCacheEntryCount();
 }
 
 DecryptionController::~DecryptionController()
@@ -346,13 +327,25 @@ bool DecryptionController::useKeyCache() const noexcept { return useKeyCache_; }
 bool DecryptionController::saveKeyCache() const noexcept { return saveKeyCache_; }
 bool DecryptionController::noScan() const noexcept { return noScan_; }
 QString DecryptionController::outputDir() const { return outputDir_; }
+
+void DecryptionController::setAccountSubdirectory(const QString& subdirectory)
+{
+    accountSubdirectory_ = subdirectory;
+    refreshKeyCacheEntryCount();
+    emit optionsChanged();
+}
+
+QString DecryptionController::accountOutputDir() const
+{
+    return ksana::ui::accountDirectory(outputDir_, QStringLiteral("sqlite"), accountSubdirectory_);
+}
+
 QString DecryptionController::snapshotDir() const { return snapshotDir_; }
 QString DecryptionController::keyCachePath() const { return keyCachePath_; }
 QString DecryptionController::status() const { return status_; }
 QString DecryptionController::keyStatus() const { return keyStatus_; }
 QString DecryptionController::keyDetail() const { return keyDetail_; }
 int DecryptionController::keyCacheEntryCount() const noexcept { return keyCacheEntryCount_; }
-QStringList DecryptionController::keyCacheSummaries() const { return keyCacheSummaries_; }
 int DecryptionController::cachedKeyCount() const noexcept { return cachedKeyCount_; }
 int DecryptionController::scannedKeyCount() const noexcept { return scannedKeyCount_; }
 int DecryptionController::cacheMissCount() const noexcept { return cacheMissCount_; }
@@ -439,7 +432,7 @@ void DecryptionController::setKeyCachePath(const QString& value)
 
 void DecryptionController::decryptDatabases(const QStringList& databasePaths)
 {
-    if (busy_) {
+    if (busy_ || accountSubdirectory_.isEmpty() || databasePaths.isEmpty()) {
         return;
     }
     artifactModel_.clear();
@@ -460,8 +453,8 @@ void DecryptionController::decryptDatabases(const QStringList& databasePaths)
 
     Request request{
         .databasePaths = databasePaths,
-        .outputDir = outputDir_,
-        .snapshotDir = snapshotDir_,
+        .outputDir = accountOutputDir(),
+        .snapshotDir = ksana::ui::accountDirectory(snapshotDir_, QStringLiteral("snapshot"), accountSubdirectory_),
         .keyCachePath = keyCachePath_,
         .snapshotFirst = snapshotFirst_,
         .useKeyCache = useKeyCache_,
@@ -498,10 +491,11 @@ bool DecryptionController::loadExistingArtifacts(const QStringList& databasePath
         return false;
     }
 
-    const QString outputDirText =
-        outputDir_.trimmed().isEmpty() ? ksana::ui::defaultWorkspacePath(QStringLiteral("sqlite"))
-                                       : QDir::fromNativeSeparators(outputDir_.trimmed());
-    const auto outputDir = ksana::ui::qStringToPath(outputDirText);
+    // Legacy flat outputs have no account identity. Never infer it from an index.
+    if (accountSubdirectory_.isEmpty()) {
+        return false;
+    }
+    const auto outputDir = ksana::ui::qStringToPath(accountOutputDir());
 
     QVector<ArtifactListEntry> artifacts;
     for (std::size_t index = 0; index < sourcePaths.size(); ++index) {
@@ -517,6 +511,7 @@ bool DecryptionController::loadExistingArtifacts(const QStringList& databasePath
     }
 
     if (artifacts.empty()) {
+        clear();
         return false;
     }
 
@@ -526,7 +521,6 @@ bool DecryptionController::loadExistingArtifacts(const QStringList& databasePath
     cachedKeyCount_ = 0;
     scannedKeyCount_ = 0;
     cacheMissCount_ = 0;
-    refreshKeyCacheEntryCount();
     keyStatus_ = QStringLiteral("Reusing decrypted sqlite");
     keyDetail_ = QStringLiteral("found %1 existing sqlite artifact(s); key lookup and decryption skipped")
         .arg(decryptedCount_);
@@ -575,6 +569,10 @@ void DecryptionController::clear()
     artifactModel_.clear();
     targetCount_ = 0;
     decryptedCount_ = 0;
+    cachedKeyCount_ = 0;
+    scannedKeyCount_ = 0;
+    cacheMissCount_ = 0;
+    setKeyProgress(QStringLiteral("Not started"), {});
     setStatus(QStringLiteral("Ready"));
     emit summaryChanged();
 }
@@ -606,26 +604,20 @@ void DecryptionController::setKeyProgress(QString status, QString detail)
 
 void DecryptionController::refreshKeyCacheEntryCount()
 {
-    QStringList summaries;
+    int count = 0;
     if (!keyCachePath_.trimmed().isEmpty()) {
         try {
             const ksana::core::key_cache_store cache(ksana::ui::qStringToPath(keyCachePath_));
-            const auto entries = cache.load();
-            summaries.reserve(static_cast<qsizetype>(entries.size()));
-            for (std::size_t index = 0; index < entries.size(); ++index) {
-                summaries.push_back(cache_entry_summary(static_cast<int>(index), entries[index]));
-            }
+            count = static_cast<int>(cache.load().size());
         }
         catch (const std::exception&) {
-            summaries.clear();
+            count = 0;
         }
     }
-    const int count = summaries.size();
-    if (keyCacheEntryCount_ == count && keyCacheSummaries_ == summaries) {
+    if (keyCacheEntryCount_ == count) {
         return;
     }
     keyCacheEntryCount_ = count;
-    keyCacheSummaries_ = std::move(summaries);
     emit keyStatusChanged();
 }
 

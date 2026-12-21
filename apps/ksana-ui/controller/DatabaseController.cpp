@@ -5,10 +5,12 @@
 
 #include <ksana/ksana.h>
 
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QDir>
 #include <QMap>
 #include <QSet>
+#include <QSettings>
 #include <QVariantMap>
 #include <QtConcurrent>
 
@@ -202,18 +204,61 @@ bool DatabaseController::hasDatabases() const noexcept
 
 int DatabaseController::accountCount() const noexcept
 {
-    return accountCount_;
+    return static_cast<int>(accountIds().size());
 }
 
 QStringList DatabaseController::accountIds() const
 {
     QStringList ids;
-    for (const auto& entry : databaseModel_.entries()) {
+    for (const auto& entry : allEntries_) {
         if (!entry.accountId.isEmpty() && !ids.contains(entry.accountId)) {
             ids.push_back(entry.accountId);
         }
     }
     return ids;
+}
+
+QString DatabaseController::rootKey() const
+{
+    auto path = QDir(QDir::fromNativeSeparators(rootPath_)).absolutePath();
+#ifdef Q_OS_WIN
+    path = path.toCaseFolded();
+#endif
+    return QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+}
+
+QString DatabaseController::accountSubdirectory() const
+{
+    if (selectedAccount_.isEmpty()) {
+        return {};
+    }
+    return QStringLiteral("accounts/") + rootKey() + QLatin1Char('/') + selectedAccount_;
+}
+
+void DatabaseController::selectAccount(const QString& accountId)
+{
+    if (busy_ || accountId == selectedAccount_ || !accountIds().contains(accountId)) {
+        return;
+    }
+    QSettings().setValue(QStringLiteral("accounts/") + rootKey(), accountId);
+    applyAccount(accountId);
+    emit databasesChanged();
+    emit accountReady();
+}
+
+void DatabaseController::applyAccount(const QString& accountId)
+{
+    selectedAccount_ = accountId;
+    QVector<DatabaseListEntry> entries;
+    for (const auto& entry : allEntries_) {
+        if (entry.accountId == selectedAccount_) {
+            entries.push_back(entry);
+        }
+    }
+    databaseModel_.setEntries(std::move(entries));
+    if (!selectedAccount_.isEmpty()) {
+        setStatus(QStringLiteral("%1 · %2 databases").arg(selectedAccount_).arg(databaseCount()));
+    }
 }
 
 QVariantList DatabaseController::accountSummaries() const
@@ -230,7 +275,7 @@ QVariantList DatabaseController::accountSummaries() const
     };
 
     QMap<QString, AccountSummary> summaries;
-    for (const auto& entry : databaseModel_.entries()) {
+    for (const auto& entry : allEntries_) {
         const auto key = entry.accountId.isEmpty() ? QStringLiteral("Unknown account") : entry.accountId;
         auto& summary = summaries[key];
         summary.accountId = key;
@@ -408,12 +453,13 @@ void DatabaseController::clear()
     if (busy_) {
         return;
     }
-    accountCount_ = 0;
+    allEntries_.clear();
     rootPath_.clear();
-    databaseModel_.clear();
+    applyAccount({});
     setStatus(QStringLiteral("Ready"));
     emit rootPathChanged();
     emit databasesChanged();
+    emit accountReady();
 }
 
 void DatabaseController::startDiscovery(QString rootPath)
@@ -455,11 +501,15 @@ void DatabaseController::setStatus(QString status)
 
 void DatabaseController::finishDiscovery(DiscoveryResult result)
 {
-    setBusy(false);
-    const auto entryCount = result.entries.size();
     rootPath_ = result.rootPath;
-    accountCount_ = result.accountCount;
-    databaseModel_.setEntries(std::move(result.entries));
+    if (!result.error.isEmpty()) {
+        result.entries.clear();
+    }
+    allEntries_ = std::move(result.entries);
+    const auto entryCount = allEntries_.size();
+    const auto ids = accountIds();
+    const auto saved = QSettings().value(QStringLiteral("accounts/") + rootKey()).toString();
+    applyAccount(ids.contains(saved) ? saved : ids.value(0));
 
     if (!result.error.isEmpty()) {
         setStatus(QStringLiteral("Discovery failed: ") + result.error);
@@ -467,12 +517,7 @@ void DatabaseController::finishDiscovery(DiscoveryResult result)
     else if (entryCount == 0) {
         setStatus(QStringLiteral("No databases found under %1").arg(result.rootPath));
     }
-    else {
-        setStatus(QStringLiteral("Discovered %1 databases in %2 accounts under %3")
-                      .arg(entryCount)
-                      .arg(result.accountCount)
-                      .arg(result.rootPath));
-    }
+    setBusy(false);
 
     qInfo().noquote() << QStringLiteral("database discovery finished: root=%1 accounts=%2 databases=%3 error=%4")
                              .arg(result.rootPath)
@@ -482,6 +527,7 @@ void DatabaseController::finishDiscovery(DiscoveryResult result)
 
     emit rootPathChanged();
     emit databasesChanged();
+    emit accountReady();
 }
 
 const DatabaseListEntry* DatabaseController::entryForRole(const QString& role) const
