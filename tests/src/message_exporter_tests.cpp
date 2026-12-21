@@ -1,4 +1,5 @@
 #include <ksana/core/message_exporter.h>
+#include <ksana/core/image_resource.h>
 
 #include <sqlite3.h>
 
@@ -6,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -385,11 +387,94 @@ void run_message_exporter_contract_tests() {
   std::filesystem::remove_all(paths.root);
 }
 
+std::int64_t local_time(int year, int month, int day, int hour) {
+  std::tm value{};
+  value.tm_year = year - 1900;
+  value.tm_mon = month - 1;
+  value.tm_mday = day;
+  value.tm_hour = hour;
+  value.tm_isdst = -1;
+  return static_cast<std::int64_t>(std::mktime(&value));
+}
+
+void run_message_frequency_tests() {
+  const auto paths = make_paths();
+  create_message_db(paths.message_db);
+
+  ksana::core::chat_frequency_options options;
+  options.message_db_path = paths.message_db;
+  options.conversation = "alice";
+  auto counts = ksana::core::summarize_chat_message_daily_counts(options);
+  require(counts.size() == 1, "alice frequency should have one day");
+  require(counts[0].count == 1, "alice frequency count mismatch");
+  require(counts[0].day >= -1 && counts[0].day <= 0, "alice frequency day mismatch");
+
+  options.from_time = 201;
+  require(ksana::core::summarize_chat_message_daily_counts(options).empty(),
+    "from_time should be inclusive lower bound");
+  options.from_time = 0;
+  options.to_time = 200;
+  require(ksana::core::summarize_chat_message_daily_counts(options).empty(),
+    "to_time should be exclusive upper bound");
+
+  ksana::core::chat_frequency_options group_options;
+  group_options.message_db_path = paths.message_db;
+  group_options.conversation = "room@chatroom";
+  const auto group_counts = ksana::core::summarize_chat_message_daily_counts(group_options);
+  require(group_counts.size() == 1 && group_counts[0].count == 6,
+    "group frequency mismatch");
+
+  const auto frequency_db = paths.root / "frequency.db";
+  {
+    sqlite_fixture db(frequency_db);
+    db.exec("create table Name2Id(rowid integer primary key, user_name text);"
+            "insert into Name2Id(rowid, user_name) values(1, 'alice'), (2, 'bob');");
+    const auto alice_table = "Msg_" + ksana::core::wechat_md5_hex("alice");
+    db.exec("create table \"" + alice_table + "\"(createTime integer, strTalker text);");
+    const auto day_a = local_time(2026, 3, 1, 12);
+    const auto day_b = local_time(2026, 3, 2, 12);
+    const auto day_c = local_time(2026, 3, 5, 12);
+    db.exec("insert into \"" + alice_table + "\" values(" + std::to_string(day_a) +
+            ", ''),(" + std::to_string(day_a) + ", ''),(" + std::to_string(day_a) + ", ''),(" +
+            std::to_string(day_b) + ", ''),(" + std::to_string(day_c) + ", ''),(" +
+            std::to_string(day_c) + ", '');");
+    db.exec("create table Msg_1(createTime integer, strTalker text);");
+    const auto day_d = local_time(2026, 3, 6, 12);
+    db.exec("insert into Msg_1 values(" + std::to_string(day_d) +
+            ", 'alice'),(" + std::to_string(day_d) + ", 'bob');");
+  }
+
+  ksana::core::chat_frequency_options named;
+  named.message_db_path = frequency_db;
+  named.conversation = "alice";
+  const auto named_counts = ksana::core::summarize_chat_message_daily_counts(named);
+  require(named_counts.size() == 4, "multi-day frequency should have four days");
+  require(named_counts[0].count == 3 && named_counts[1].count == 1 &&
+            named_counts[2].count == 2 && named_counts[3].count == 1,
+    "multi-day frequency counts mismatch");
+
+  named.from_time = local_time(2026, 3, 2, 0);
+  named.to_time = local_time(2026, 3, 6, 0);
+  const auto filtered_counts = ksana::core::summarize_chat_message_daily_counts(named);
+  require(filtered_counts.size() == 2 && filtered_counts[0].count == 1 &&
+            filtered_counts[1].count == 2,
+    "filtered multi-day frequency mismatch");
+
+  named.conversation = "bob";
+  named.from_time = 0;
+  named.to_time = 0;
+  const auto bob_counts = ksana::core::summarize_chat_message_daily_counts(named);
+  require(bob_counts.size() == 1 && bob_counts[0].count == 1, "bob frequency mismatch");
+
+  std::filesystem::remove_all(paths.root);
+}
+
 } // namespace
 
 int main() {
   try {
     run_message_exporter_contract_tests();
+    run_message_frequency_tests();
   }
   catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

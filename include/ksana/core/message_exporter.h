@@ -83,6 +83,18 @@ struct message_export_options {
   bool group_only = false;
 };
 
+struct chat_frequency_options {
+  std::filesystem::path message_db_path;
+  std::string conversation;
+  std::int64_t from_time = 0;
+  std::int64_t to_time = 0;
+};
+
+struct chat_daily_message_count {
+  std::int64_t day = 0;
+  std::size_t count = 0;
+};
+
 struct chat_room_member_export_options {
   std::filesystem::path contacts_db_path;
   std::optional<std::string> room_username;
@@ -101,6 +113,9 @@ void export_chat_messages(
   const message_export_options& options, const exported_chat_message_handler& handler);
 
 std::vector<exported_chat_message> export_chat_messages(const message_export_options& options);
+
+std::vector<chat_daily_message_count> summarize_chat_message_daily_counts(
+  const chat_frequency_options& options);
 
 void export_chat_room_members(
   const chat_room_member_export_options& options, const chat_room_member_handler& handler);

@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstddef>
+#include <ctime>
 #include <cstdint>
 #include <filesystem>
 #include <format>
@@ -403,6 +405,43 @@ std::string quote_identifier(std::string_view name) {
   }
   output += '"';
   return output;
+}
+
+std::string quote_literal(std::string_view value) {
+  std::string output = "'";
+  for (const char character : value) {
+    if (character == '\'') {
+      output += "''";
+    }
+    else {
+      output.push_back(character);
+    }
+  }
+  output += '\'';
+  return output;
+}
+
+std::int64_t local_epoch_day(std::int64_t seconds) {
+  const auto time = static_cast<std::time_t>(seconds);
+  std::tm local{};
+#ifdef _WIN32
+  localtime_s(&local, &time);
+#else
+  localtime_r(&time, &local);
+#endif
+  const int original_year = local.tm_year + 1900;
+  const int month = local.tm_mon + 1;
+  const int day = local.tm_mday;
+  const int year = original_year - (month <= 2 ? 1 : 0);
+  const int era = (year >= 0 ? year : year - 399) / 400;
+  const unsigned year_of_era = static_cast<unsigned>(year - era * 400);
+  const unsigned day_of_year =
+    (153u * static_cast<unsigned>(month + (month > 2 ? -3 : 9)) + 2u) / 5u +
+    static_cast<unsigned>(day) - 1u;
+  const unsigned day_of_era =
+    year_of_era * 365u + year_of_era / 4u - year_of_era / 100u + day_of_year;
+  return static_cast<std::int64_t>(era) * 146097 + static_cast<std::int64_t>(day_of_era) -
+         719468;
 }
 
 std::set<std::string> load_columns(const sqlite_database& sqlite, std::string_view table) {
@@ -1140,6 +1179,107 @@ std::vector<exported_chat_message> export_chat_messages(const message_export_opt
   export_chat_messages(
     options, [&](exported_chat_message message) { exported.push_back(std::move(message)); });
   return exported;
+}
+
+std::vector<chat_daily_message_count> summarize_chat_message_daily_counts(
+  const chat_frequency_options& options) {
+  if (options.message_db_path.empty() || options.conversation.empty()) {
+    return {};
+  }
+
+  const sqlite_database sqlite(options.message_db_path);
+  const auto names = load_name_map(sqlite);
+  const auto table_conversations = build_table_conversation_map(names);
+  const auto tables = load_message_tables(sqlite);
+  const auto target_table = "Msg_" + wechat_md5_hex(options.conversation);
+
+  std::set<std::int64_t> conversation_ids;
+  for (const auto& [id, name] : names) {
+    if (name == options.conversation) {
+      conversation_ids.insert(id);
+    }
+  }
+
+  std::map<std::int64_t, std::size_t> daily_counts;
+  const auto accumulate = [&](const std::string& sql) {
+    sqlite.for_each_row(sql, [&](const std::vector<std::string>& parts) {
+      if (parts.empty()) {
+        return;
+      }
+      auto create_time = parse_or<std::int64_t>(parts[0], 0);
+      if (create_time <= 0) {
+        return;
+      }
+      if (create_time > 100000000000LL) {
+        create_time /= 1000;
+      }
+      if (options.from_time > 0 && create_time < options.from_time) {
+        return;
+      }
+      if (options.to_time > 0 && create_time >= options.to_time) {
+        return;
+      }
+      ++daily_counts[local_epoch_day(create_time)];
+    });
+  };
+
+  for (const auto& table : tables) {
+    const auto columns = load_columns(sqlite, table);
+    if (columns.empty()) {
+      continue;
+    }
+    const auto table_columns = detect_message_table_columns(columns);
+    if (!table_columns.create_time) {
+      continue;
+    }
+
+    const auto select_time = "select " + quote_identifier(*table_columns.create_time) + " from " +
+                             quote_identifier(table);
+    if (table == target_table) {
+      accumulate(select_time + ";");
+      continue;
+    }
+
+    std::vector<std::string> conditions;
+    if (table_columns.conversation) {
+      conditions.push_back("(" + quote_identifier(*table_columns.conversation) + " = " +
+                           quote_literal(options.conversation) + ")");
+    }
+    if (table_columns.conversation_id && !conversation_ids.empty()) {
+      std::string id_list;
+      for (const auto id : conversation_ids) {
+        if (!id_list.empty()) {
+          id_list += ", ";
+        }
+        id_list += std::to_string(id);
+      }
+      conditions.push_back("(" + quote_identifier(*table_columns.conversation_id) + " in (" +
+                           id_list + "))");
+    }
+
+    if (conditions.empty()) {
+      if (resolve_table_conversation(table_conversations, table) == options.conversation) {
+        accumulate(select_time + ";");
+      }
+      continue;
+    }
+
+    std::string where;
+    for (const auto& condition : conditions) {
+      if (!where.empty()) {
+        where += " or ";
+      }
+      where += condition;
+    }
+    accumulate(select_time + " where " + where + ";");
+  }
+
+  std::vector<chat_daily_message_count> counts;
+  counts.reserve(daily_counts.size());
+  for (const auto& [day, count] : daily_counts) {
+    counts.push_back({.day = day, .count = count});
+  }
+  return counts;
 }
 
 void export_chat_room_members(
