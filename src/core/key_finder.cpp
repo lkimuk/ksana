@@ -20,6 +20,20 @@ namespace ksana::core {
 
 namespace {
 
+// Weixin 4.1.10+ keeps WCDB cipher config blobs in memory as x'<key><salt>'
+// literals XOR-obfuscated with this fixed 32-byte mask. The same constant is
+// stored in Weixin.dll .rdata (verified on 4.2.0.53, file offset 0x92f4630).
+constexpr std::array<std::byte, key_type::byte_size> config_cipher_mask {
+  std::byte { 0xd2 }, std::byte { 0xc7 }, std::byte { 0x44 }, std::byte { 0x24 },
+  std::byte { 0x58 }, std::byte { 0x02 }, std::byte { 0x00 }, std::byte { 0x00 },
+  std::byte { 0x00 }, std::byte { 0x48 }, std::byte { 0x89 }, std::byte { 0x44 },
+  std::byte { 0x24 }, std::byte { 0x50 }, std::byte { 0x48 }, std::byte { 0x8b },
+  std::byte { 0x45 }, std::byte { 0x00 }, std::byte { 0x48 }, std::byte { 0x84 },
+  std::byte { 0x4c }, std::byte { 0x24 }, std::byte { 0x48 }, std::byte { 0x48 },
+  std::byte { 0x89 }, std::byte { 0x44 }, std::byte { 0x25 }, std::byte { 0x40 },
+  std::byte { 0x48 }, std::byte { 0x58 }, std::byte { 0x4c }, std::byte { 0x24 },
+};
+
 class database_key_search {
 public:
   explicit database_key_search(const std::vector<salt_type>& salts) : wanted_salts_(salt_hexes(salts)) {}
@@ -58,49 +72,64 @@ private:
     return wanted_salts;
   }
 
+  static std::byte mask_byte(std::byte value, std::size_t offset) {
+    return value ^ config_cipher_mask[offset % config_cipher_mask.size()];
+  }
+
   std::vector<key_candidate> scan_memory_buffer(const std::vector<std::byte>& data,
     std::uintptr_t base_address,
     std::uint32_t process_id) const {
     std::vector<key_candidate> candidates;
 
     for (std::size_t i = 0; i + 99 <= data.size(); ++i) {
-      if (data[i] != std::byte { 'x' } || data[i + 1] != std::byte { '\'' }) {
+      bool masked = false;
+      if (data[i] == std::byte { 'x' } && data[i + 1] == std::byte { '\'' }) {
+        masked = false;
+      } else if (mask_byte(data[i], 0) == std::byte { 'x' } &&
+                 mask_byte(data[i + 1], 1) == std::byte { '\'' }) {
+        masked = true;
+      } else {
         continue;
       }
 
+      const auto decoded = [&](std::size_t index) {
+        return masked ? mask_byte(data[index], index - i) : data[index];
+      };
+
       std::size_t j = i + 2;
-      while (j < data.size() && is_hex_byte(data[j])) {
+      while (j < data.size() && is_hex_byte(decoded(j))) {
         ++j;
       }
 
-      if (j >= data.size() || data[j] != std::byte { '\'' }) {
+      if (j >= data.size() || decoded(j) != std::byte { '\'' }) {
         continue;
       }
 
       const std::size_t hex_length = j - (i + 2);
-      if (hex_length < 96 || hex_length % 2 != 0) {
+      if (hex_length < 96 || hex_length % 2 != 0 || j - i > 400) {
         i = j;
         continue;
       }
 
-      const std::string hex(reinterpret_cast<const char*>(data.data() + i + 2), hex_length);
+      std::string hex;
+      hex.reserve(hex_length);
+      for (std::size_t k = i + 2; k < j; ++k) {
+        hex.push_back(static_cast<char>(std::to_integer<unsigned char>(decoded(k))));
+      }
       const std::string key_hex = hex.substr(0, key_type::byte_size * 2);
       const std::string salt_hex = hex.substr(hex.size() - salt_type::byte_size * 2);
-
-      if (!wanted_salts_.empty() && wanted_salts_.find(salt_hex) == wanted_salts_.end()) {
-        i = j;
-        continue;
-      }
 
       key_candidate candidate {};
       const auto enc_key = key_type::from_hex(key_hex);
       const auto salt = salt_type::from_hex(salt_hex);
       if (enc_key && salt) {
-        candidate.enc_key = *enc_key;
-        candidate.salt = *salt;
-        candidate.process_id = process_id;
-        candidate.address = base_address + i;
-        candidates.push_back(candidate);
+        if (wanted_salts_.empty() || wanted_salts_.find(salt->to_hex()) != wanted_salts_.end()) {
+          candidate.enc_key = *enc_key;
+          candidate.salt = *salt;
+          candidate.process_id = process_id;
+          candidate.address = base_address + i;
+          candidates.push_back(candidate);
+        }
       }
 
       i = j;
@@ -112,6 +141,8 @@ private:
   std::set<std::string> wanted_salts_;
 };
 
+// Legacy codec-context mask extracted from Weixin.dll 4.1.10.53. Kept as a
+// fallback for clients that do not expose the Config.Cipher blobs.
 constexpr std::array<std::byte, key_type::byte_size> codec_key_mask {
   std::byte { 0x55 },
   std::byte { 0xe8 },
