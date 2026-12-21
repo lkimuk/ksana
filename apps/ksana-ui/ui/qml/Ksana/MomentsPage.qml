@@ -56,7 +56,7 @@ Item {
     Connections {
         target: root.databaseController
         function onAccountReady() {
-            momentList.positionViewAtBeginning()
+            feed.positionViewAtBeginning()
             root.autoUseArtifactsAfterDecrypt = false
             if (root.active && root.decryptionController.hasDecryptedSqlites)
                 root.useDecryptedArtifacts(true)
@@ -106,277 +106,110 @@ Item {
         }
     }
 
-    Rectangle {
-        anchors.fill: parent
-        color: "#141416"
-    }
-
+    readonly property bool working: decryptionBusy || momentController.busy
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 18
-        spacing: 12
-
+        anchors.margins: Theme.margin
+        spacing: 15
+        PageHeader {
+            title: "朋友圈"
+            detail: root.working ? "正在处理…" : root.postCount ? "已加载 " + root.postCount + " 条动态" : root.databaseController.selectedAccount || "未选择账号"
+            PrimaryButton { text: "刷新"; glyph: "sync"; secondary: true; enabled: root.hasDiscoveredDatabases && !root.working; onClicked: root.refreshMoments() }
+            PrimaryButton { text: "下载媒体"; glyph: "save"; enabled: root.postCount > 0 && !root.working; onClicked: root.momentController.downloadMedia() }
+        }
         RowLayout {
             Layout.fillWidth: true
-            Layout.preferredHeight: 44
-            spacing: 10
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 2
-
-                Text {
-                    text: "Moments"
-                    color: "#f3f0e8"
-                    font.pixelSize: 19
-                    font.weight: Font.DemiBold
-                }
-
-                Text {
-                    text: root.momentController && root.momentController.busy
-                          ? root.momentController.status
-                          : root.decryptionBusy && root.decryptionController
-                            ? root.decryptionController.status
-                            : root.postCount > 0
-                              ? root.postCount + " posts"
-                              : root.momentController ? root.momentController.status : ""
-                    color: "#aaa6b4"
-                    font.pixelSize: 11
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-            }
-
-            IconButton {
-                iconSource: "qrc:/icons/refresh.svg"
-                ToolTip.text: "Refresh moments"
-                ToolTip.visible: hovered
-                enabled: root.decryptionController !== null && root.decryptionController !== undefined
-                         && !root.decryptionBusy
-                         && root.hasDiscoveredDatabases
-                onClicked: root.refreshMoments()
-            }
-
-            IconButton {
-                visible: !root.hasDecryptedArtifacts && !root.decryptionBusy
-                iconSource: "qrc:/icons/shield.svg"
-                ToolTip.text: "Decrypt sns database"
-                ToolTip.visible: hovered
-                enabled: root.momentController !== null && root.momentController !== undefined
-                         && root.decryptionController !== null && root.decryptionController !== undefined
-                         && root.hasDiscoveredDatabases
-                onClicked: root.decryptDiscoveredFromMoments()
-            }
-
-            IconButton {
-                visible: root.hasSnsPath
-                iconSource: "qrc:/icons/moments.svg"
-                ToolTip.text: "Load moments"
-                ToolTip.visible: hovered
-                enabled: root.momentController !== null && root.momentController !== undefined
-                         && !root.momentController.busy
-                         && root.hasSnsPath
-                onClicked: root.momentController.loadMoments()
-            }
-
-            IconButton {
-                visible: root.postCount > 0
-                iconSource: "qrc:/icons/folder-open.svg"
-                ToolTip.text: "Download media"
-                ToolTip.visible: hovered
-                enabled: root.momentController !== null && root.momentController !== undefined
-                         && !root.momentController.busy
-                         && root.postCount > 0
-                onClicked: root.momentController.downloadMedia()
-            }
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
             Layout.fillHeight: true
-            color: "#202024"
-            radius: 8
-            clip: true
-
-            RowLayout {
-                anchors.fill: parent
-                spacing: 0
-
+            spacing: 14
+            Panel {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                inset: 8
                 ListView {
-                    id: momentList
-
+                    id: feed
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    spacing: 10
-                    topMargin: 12
-                    bottomMargin: 14
-                    leftMargin: 12
-                    rightMargin: 12
                     boundsBehavior: Flickable.StopAtBounds
-                    model: root.momentController ? root.momentController.momentModel : null
-
-                    delegate: Rectangle {
-                        width: momentList.width - momentList.leftMargin - momentList.rightMargin
-                        height: Math.max(88, contentColumn.implicitHeight + 22)
-                        radius: 8
-                        color: "#28272d"
-
-                        ColumnLayout {
-                            id: contentColumn
-
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.margins: 11
-                            spacing: 7
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 10
-
-                                Rectangle {
-                                    Layout.preferredWidth: 34
-                                    Layout.preferredHeight: 34
-                                    radius: 17
-                                    color: "#303033"
-
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: model.nickname.length > 0
-                                              ? model.nickname.charAt(0).toUpperCase()
-                                              : model.username.length > 0 ? model.username.charAt(0).toUpperCase() : "#"
-                                        color: "#f3f0e8"
-                                        font.pixelSize: 14
-                                        font.weight: Font.DemiBold
-                                    }
-                                }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 2
-
-                                    Text {
-                                        text: model.nickname.length > 0 ? model.nickname : model.username
-                                        color: "#f3f0e8"
-                                        font.pixelSize: 13
-                                        font.weight: Font.DemiBold
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                    }
-
-                                    Text {
-                                        text: model.location.length > 0
-                                              ? model.createTime + " · " + model.location
-                                              : model.createTime
-                                        color: "#8d8995"
-                                        font.pixelSize: 10
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                    }
-                                }
-                            }
-
-                            Text {
-                                text: model.content.length > 0 ? model.content : "[无文字内容]"
-                                color: "#d8d3df"
-                                font.pixelSize: 13
-                                lineHeight: 1.18
-                                wrapMode: Text.Wrap
-                                maximumLineCount: 5
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-
-                            Text {
-                                text: "media " + model.mediaCount + " · likes " + model.likeCount + " · comments " + model.commentCount
-                                color: "#96919f"
-                                font.pixelSize: 11
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                        }
-                    }
-
-                    EmptyStatePanel {
-                        visible: momentList.count === 0
-                        title: root.momentController && root.momentController.busy
-                               ? "Loading moments"
-                               : root.decryptionBusy
-                                 ? "Decrypting sns database"
-                                 : !root.hasDecryptedArtifacts && !root.hasSnsPath
-                                   ? "Preparing Moments"
-                                   : root.hasSnsPath ? "No moments loaded" : "No sns sqlite"
-                        detail: root.decryptionBusy
-                                ? (root.decryptionController ? root.decryptionController.status : "")
-                                : !root.hasDecryptedArtifacts && !root.hasSnsPath
-                                  ? (root.hasDiscoveredDatabases
-                                     ? "Using cached sqlite first, then decrypting only when needed."
-                                     : "Discover WeChat databases first.")
-                                  : root.momentController ? root.momentController.status : ""
-                        actionText: !root.hasSnsPath
-                                    ? (root.hasDiscoveredDatabases ? (root.decryptionBusy ? "Decrypting" : "Decrypt now") : "Open decrypt")
-                                    : root.momentController && !root.momentController.busy ? "Load moments" : ""
-                        actionIcon: !root.hasSnsPath ? "qrc:/icons/shield.svg" : "qrc:/icons/moments.svg"
-                        actionEnabled: !root.decryptionBusy
-                        onActionRequested: {
-                            if (!root.hasSnsPath) {
-                                root.hasDiscoveredDatabases ? root.decryptDiscoveredFromMoments()
-                                                            : root.openViewRequested("decrypt")
-                            } else if (root.momentController) {
-                                root.momentController.loadMoments()
-                            }
-                        }
-                    }
-                }
-
-                Rectangle {
-                    Layout.preferredWidth: 1
-                    Layout.fillHeight: true
-                    color: "#2c2b32"
-                }
-
-                Rectangle {
-                    Layout.preferredWidth: 330
-                    Layout.fillHeight: true
-                    color: "#1a1a1e"
-
-                    ColumnLayout {
-                        anchors.fill: parent
-                        spacing: 0
-
+                    ScrollBar.vertical: ScrollBar {}
+                    model: root.momentController.momentModel
+                    delegate: Item {
+                        id: post
+                        width: feed.width
+                        height: postLayout.implicitHeight + 36
+                        readonly property string author: model.nickname || model.username || "未知用户"
+                        Rectangle { anchors.bottom: parent.bottom; x: 13; width: parent.width - 26; height: 1; color: Theme.line }
                         RowLayout {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 52
-                            Layout.leftMargin: 14
-                            Layout.rightMargin: 12
-                            spacing: 8
-
-                            Text {
-                                text: "Media"
-                                color: "#f3f0e8"
-                                font.pixelSize: 14
-                                font.weight: Font.DemiBold
+                            id: postLayout
+                            anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 14; rightMargin: 18; topMargin: 18 }
+                            spacing: 13
+                            Avatar { label: post.author.slice(0, 1); size: 38; Layout.alignment: Qt.AlignTop }
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                            }
-
-                            Text {
-                                text: root.postCount > 0 ? "posts " + root.postCount : ""
-                                color: "#8d8995"
-                                font.pixelSize: 10
+                                spacing: 9
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    UiText { text: post.author; color: Theme.accent; font.weight: Font.DemiBold; font.pixelSize: 14; Layout.fillWidth: true }
+                                    UiText { text: model.createTime; font.pixelSize: 11; color: Theme.muted }
+                                }
+                                UiText {
+                                    text: model.content || (model.mediaCount ? "[媒体动态]" : "[无文字内容]")
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    elide: Text.ElideNone
+                                    font.pixelSize: 14
+                                    lineHeight: 1.28
+                                }
+                                RowLayout {
+                                    visible: !!model.location
+                                    Layout.fillWidth: true
+                                    Glyph { name: "pin"; size: 13; color: Theme.muted }
+                                    UiText { text: model.location; Layout.fillWidth: true; font.pixelSize: 12; color: Theme.secondary }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 3
+                                    spacing: 18
+                                    CountLabel { glyph: "picture"; value: model.mediaCount; label: "媒体" }
+                                    CountLabel { glyph: "heart"; value: model.likeCount; label: "赞" }
+                                    CountLabel { glyph: "chat"; value: model.commentCount; label: "评论" }
+                                }
                             }
                         }
-
-                        ArtifactListView {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            Layout.margins: 12
-                            model: root.momentController ? root.momentController.mediaModel : null
-                            emptyText: root.postCount > 0 ? "Click download media" : "No media downloads yet"
-                        }
+                    }
+                    EmptyStatePanel {
+                        visible: !root.postCount
+                        glyph: "feed"
+                        title: root.working ? "正在加载朋友圈…" : root.hasSnsPath ? "未读取到动态" : "当前账号暂无朋友圈数据"
+                        detail: root.working ? "" : !root.hasDiscoveredDatabases ? "请在数据概览中选择微信数据目录。" : !root.hasSnsPath ? "当前账号的输出目录中没有可用的朋友圈数据库。" : root.momentController.status
+                        actionText: root.working ? "" : root.hasSnsPath ? "重新加载" : !root.hasDiscoveredDatabases ? "返回概览" : "解密数据库"
+                        actionIcon: root.hasSnsPath ? "sync" : !root.hasDiscoveredDatabases ? "overview" : "key"
+                        onActionRequested: root.hasSnsPath ? root.refreshMoments() : root.hasDiscoveredDatabases ? root.decryptDiscoveredFromMoments() : root.openViewRequested("overview")
                     }
                 }
             }
+            Panel {
+                Layout.preferredWidth: Math.min(310, root.width * 0.33)
+                Layout.fillHeight: true
+                title: "媒体文件"
+                detail: results.count ? results.count + " 项" : ""
+                ArtifactListView {
+                    id: results
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    model: root.momentController.mediaModel
+                    emptyText: root.working && root.postCount ? "正在下载…" : "暂无下载记录"
+                }
+            }
         }
+    }
+    component CountLabel: RowLayout {
+        id: metric
+        required property string glyph
+        required property int value
+        required property string label
+        spacing: 5
+        Glyph { name: metric.glyph; size: 15; color: Theme.muted }
+        UiText { text: metric.label + " " + metric.value; color: Theme.secondary; font.pixelSize: 12 }
     }
 }

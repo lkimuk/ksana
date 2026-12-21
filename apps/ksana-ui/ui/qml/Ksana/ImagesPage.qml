@@ -27,23 +27,23 @@ Item {
         }
     }
 
-    Rectangle { anchors.fill: parent; color: "#141416" }
+    Rectangle { anchors.fill: parent; color: Theme.page }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 24
+        anchors.margins: Theme.margin
         spacing: 16
 
         RowLayout {
             Layout.fillWidth: true
             ColumnLayout {
                 Layout.fillWidth: true
-                Text { text: "Images"; color: "#f3f0e8"; font.pixelSize: 24; font.weight: Font.DemiBold }
-                Text { text: "Locate attach resources and decrypt DAT images"; color: "#aaa6b4"; font.pixelSize: 12 }
+                Text { text: "图片恢复"; color: Theme.ink; font.pixelSize: 20; font.weight: Font.DemiBold }
+                Text { text: "本地图片资源与输出文件"; color: Theme.secondary; font.pixelSize: 12 }
             }
             PrimaryButton {
-                text: "Use workflow"
-                iconSource: "qrc:/icons/archive.svg"
+                text: "使用当前配置"
+                glyph: "box"
                 secondary: true
                 enabled: root.imageRecoveryController !== null && root.imageRecoveryController !== undefined
                          && ((root.decryptionController !== null && root.decryptionController !== undefined
@@ -53,8 +53,8 @@ Item {
                 onClicked: root.useWorkflowInputs()
             }
             PrimaryButton {
-                text: root.imageRecoveryController && root.imageRecoveryController.busy ? "Recovering" : "Recover"
-                iconSource: "qrc:/icons/image.svg"
+                text: root.imageRecoveryController && root.imageRecoveryController.busy ? "处理中…" : "恢复图片"
+                glyph: "picture"
                 enabled: root.imageRecoveryController !== null && root.imageRecoveryController !== undefined
                          && !root.imageRecoveryController.busy
                 onClicked: root.imageRecoveryController.recoverImages()
@@ -65,41 +65,41 @@ Item {
             Layout.fillWidth: true
             spacing: 12
             WorkflowField { label: "message_resource.db.sqlite"; value: root.imageRecoveryController ? root.imageRecoveryController.messageResourceDbPath : ""; pickerMode: "file"; onValueEdited: function(value) { root.imageRecoveryController.messageResourceDbPath = value } }
-            WorkflowField { label: "msg/attach root"; value: root.imageRecoveryController ? root.imageRecoveryController.attachRoot : ""; pickerMode: "folder"; onValueEdited: function(value) { root.imageRecoveryController.attachRoot = value } }
+            WorkflowField { label: "图片资源目录"; value: root.imageRecoveryController ? root.imageRecoveryController.attachRoot : ""; pickerMode: "folder"; onValueEdited: function(value) { root.imageRecoveryController.attachRoot = value } }
         }
 
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
-            WorkflowField { label: "output directory"; value: root.imageRecoveryController ? root.imageRecoveryController.outputDir : ""; pickerMode: "folder"; onValueEdited: function(value) { root.imageRecoveryController.outputDir = value } }
-            WorkflowField { label: "V2 AES key"; value: root.imageRecoveryController ? root.imageRecoveryController.v2AesKey : ""; placeholder: "16 ascii or 32 hex"; onValueEdited: function(value) { root.imageRecoveryController.v2AesKey = value } }
+            WorkflowField { label: "输出目录"; value: root.imageRecoveryController ? root.imageRecoveryController.outputDir : ""; pickerMode: "folder"; onValueEdited: function(value) { root.imageRecoveryController.outputDir = value } }
+            WorkflowField { label: "V2 AES 密钥"; secret: true; value: root.imageRecoveryController ? root.imageRecoveryController.v2AesKey : ""; placeholder: "16 位 ASCII 或 32 位十六进制"; onValueEdited: function(value) { root.imageRecoveryController.v2AesKey = value } }
         }
 
         RowLayout {
             Layout.fillWidth: true
             spacing: 14
             CheckBox {
-                text: "auto-find V2 key"
+                text: "自动查找 V2 密钥"
                 checked: root.imageRecoveryController ? root.imageRecoveryController.autoFindV2Key : true
                 onToggled: root.imageRecoveryController.autoFindV2Key = checked
             }
-            Text { text: root.imageRecoveryController ? root.imageRecoveryController.status : ""; color: "#aaa6b4"; font.pixelSize: 12; Layout.fillWidth: true }
+            Text { text: root.imageRecoveryController ? root.imageRecoveryController.status : ""; color: Theme.secondary; font.pixelSize: 12; Layout.fillWidth: true }
         }
 
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
-            StatTile { Layout.fillWidth: true; label: "Messages"; value: root.imageRecoveryController ? root.imageRecoveryController.messageCount : 0; accent: "#6fa8c9" }
-            StatTile { Layout.fillWidth: true; label: "Found"; value: root.imageRecoveryController ? root.imageRecoveryController.foundCount : 0; accent: "#d29a45" }
-            StatTile { Layout.fillWidth: true; label: "Decrypted"; value: root.imageRecoveryController ? root.imageRecoveryController.decryptedCount : 0; accent: "#b8775e" }
+            StatTile { Layout.fillWidth: true; label: "消息"; value: root.imageRecoveryController ? root.imageRecoveryController.messageCount : 0; accent: Theme.mark }
+            StatTile { Layout.fillWidth: true; label: "已找到"; value: root.imageRecoveryController ? root.imageRecoveryController.foundCount : 0; accent: Theme.success }
+            StatTile { Layout.fillWidth: true; label: "已恢复"; value: root.imageRecoveryController ? root.imageRecoveryController.decryptedCount : 0; accent: Theme.warning }
         }
 
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             radius: 8
-            color: "#202024"
-            border.color: "#3b3a42"
+            color: Theme.panel
+            border.color: Theme.line
 
             ListView {
                 id: imageList
@@ -112,8 +112,8 @@ Item {
                     width: imageList.width
                     height: 62
                     radius: 7
-                    color: "#222127"
-                    border.color: "#34323b"
+                    color: Theme.field
+                    border.color: Theme.line
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 12
@@ -123,15 +123,15 @@ Item {
                             Layout.preferredWidth: 8
                             Layout.preferredHeight: 34
                             radius: 4
-                            color: model.status === "decrypted" ? "#d29a45"
-                                 : model.status === "located" ? "#6fa8c9"
-                                 : "#5b5663"
+                            color: model.status === "decrypted" ? Theme.success
+                                 : model.status === "located" ? Theme.mark
+                                 : Theme.muted
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 2
-                            Text { text: model.status + " · " + model.md5; color: "#f3f0e8"; font.pixelSize: 12; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
-                            Text { text: model.outputPath.length > 0 ? model.outputPath : model.resourcePath; color: "#96919f"; font.pixelSize: 11; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                            Text { text: model.status + " · " + model.md5; color: Theme.ink; font.pixelSize: 12; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Text { text: model.outputPath.length > 0 ? model.outputPath : model.resourcePath; color: Theme.muted; font.pixelSize: 11; elide: Text.ElideMiddle; Layout.fillWidth: true }
                         }
                     }
                 }

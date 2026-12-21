@@ -1,0 +1,38 @@
+pragma Singleton
+import QtQuick
+import QtCore
+
+QtObject {
+    id: palette
+    property alias mode: settings.mode
+    readonly property Settings preferences: Settings {
+        id: settings
+        category: "appearance"
+        property string mode: "dark"
+    }
+    readonly property bool dark: mode === "system" ? Application.styleHints.colorScheme === Qt.Dark : mode === "dark"
+    readonly property color page: dark ? "#16181b" : "#f6f7fa"
+    readonly property color chrome: dark ? "#1b1d20" : "#fafbfc"
+    readonly property color sidebar: dark ? "#202226" : "#f0f2f6"
+    readonly property color panel: dark ? "#1e2125" : "#ffffff"
+    readonly property color field: dark ? "#16191c" : "#f7f8fa"
+    readonly property color hover: dark ? "#2b3036" : "#e8edf4"
+    readonly property color pressed: dark ? "#363d45" : "#dbe3ee"
+    readonly property color selected: dark ? "#253749" : "#dceafa"
+    readonly property color line: dark ? "#34393f" : "#dfe3e9"
+    readonly property color edge: dark ? "#424950" : "#ccd3de"
+    readonly property color ink: dark ? "#edf0f4" : "#202733"
+    readonly property color secondary: dark ? "#b6c0cd" : "#515f70"
+    readonly property color muted: dark ? "#96a2b1" : "#627186"
+    readonly property color accent: dark ? "#7fc3ff" : "#1961a4"
+    readonly property color mark: dark ? "#609de6" : "#316fbc"
+    readonly property color button: dark ? "#2675b9" : "#2369ac"
+    readonly property color success: dark ? "#82d3b0" : "#18734d"
+    readonly property color warning: dark ? "#edbd78" : "#965906"
+    readonly property color failure: dark ? "#fa9494" : "#ad303b"
+    readonly property string family: Qt.platform.os === "windows" ? "Microsoft YaHei UI" : Application.font.family
+    readonly property string mono: Qt.platform.os === "windows" ? "Consolas" : "monospace"
+    readonly property int margin: 18
+    readonly property int radius: 7
+    function toggle() { mode = dark ? "light" : "dark" }
+}

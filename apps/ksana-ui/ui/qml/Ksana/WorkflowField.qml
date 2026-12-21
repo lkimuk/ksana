@@ -5,72 +5,75 @@ import QtQuick.Layouts
 
 ColumnLayout {
     id: root
-
     property string label: ""
     property string value: ""
     property string placeholder: ""
     property bool secret: false
     property string pickerMode: ""
     property string dialogTitle: label
-    property var nameFilters: ["SQLite databases (*.sqlite *.db)", "All files (*)"]
-
+    property var nameFilters: ["SQLite 数据库 (*.sqlite *.db)", "所有文件 (*)"]
     signal valueEdited(string value)
-
-    spacing: 5
+    spacing: 6
     Layout.fillWidth: true
-
-    Text {
-        text: root.label
-        color: "#aaa6b4"
-        font.pixelSize: 11
-        font.weight: Font.DemiBold
+    UiText { text: root.label; font.pixelSize: 12; color: Theme.secondary; Layout.fillWidth: true }
+    Rectangle {
         Layout.fillWidth: true
-    }
-
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: 6
-
+        implicitHeight: 35
+        color: Theme.field
+        border.color: input.activeFocus ? Theme.mark : Theme.edge
+        radius: 5
         TextField {
             id: input
+            anchors.fill: parent
+            anchors.rightMargin: browse.visible ? 36 : 0
             text: root.value
             placeholderText: root.placeholder
             echoMode: root.secret ? TextInput.Password : TextInput.Normal
             selectByMouse: true
-            color: "#f3f0e8"
-            placeholderTextColor: "#716d7a"
+            Accessible.name: root.label
+            color: activeFocus || !text ? Theme.ink : "transparent"
+            placeholderTextColor: Theme.muted
+            selectedTextColor: Theme.ink
+            selectionColor: Theme.selected
             font.pixelSize: 12
-            Layout.fillWidth: true
-            background: Rectangle {
-                radius: 6
-                color: "#18181c"
-                border.color: input.activeFocus ? "#d29a45" : "#3b3a42"
-            }
-            onEditingFinished: root.valueEdited(text)
+            leftPadding: 10
+            rightPadding: 5
+            topPadding: 0
+            bottomPadding: 0
+            verticalAlignment: TextInput.AlignVCenter
+            background: null
+            onEditingFinished: if (root.value !== text) root.valueEdited(text)
         }
-
+        UiText {
+            visible: !input.activeFocus && !!input.text
+            anchors.fill: input
+            anchors.leftMargin: 10
+            anchors.rightMargin: 5
+            font.pixelSize: 12
+            text: input.displayText
+            elide: Text.ElideMiddle
+            HoverHandler { id: hover }
+            ToolTip.visible: !root.secret && truncated && hover.hovered
+            ToolTip.delay: 550
+            ToolTip.text: root.secret ? "" : input.text
+        }
         IconButton {
-            visible: root.pickerMode.length > 0
-            iconSource: "qrc:/icons/folder-open.svg"
-            ToolTip.text: root.pickerMode === "folder" ? "Choose folder" : "Choose file"
-            ToolTip.visible: hovered
-            onClicked: {
-                if (root.pickerMode === "folder") {
-                    folderDialog.open()
-                } else {
-                    fileDialog.open()
-                }
-            }
+            id: browse
+            anchors.right: parent.right
+            anchors.rightMargin: 2
+            anchors.verticalCenter: parent.verticalCenter
+            visible: !!root.pickerMode
+            glyph: "files"
+            hint: root.pickerMode === "folder" ? "选择文件夹" : "选择文件"
+            onClicked: root.pickerMode === "folder" ? folderDialog.open() : fileDialog.open()
         }
     }
-
     FileDialog {
         id: fileDialog
         title: root.dialogTitle
         nameFilters: root.nameFilters
         onAccepted: root.valueEdited(applicationController.localPathFromUrl(selectedFile))
     }
-
     FolderDialog {
         id: folderDialog
         title: root.dialogTitle

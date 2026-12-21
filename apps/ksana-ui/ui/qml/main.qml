@@ -22,21 +22,13 @@ ApplicationWindow {
     title: "Ksana"
 
     property string activeView: "overview"
-    property string currentTheme: "dark"
-    readonly property bool effectiveDarkTheme: currentTheme === "system"
-                                                ? Qt.styleHints.colorScheme === Qt.Dark
-                                                : currentTheme === "dark"
-    readonly property color appBackground: effectiveDarkTheme ? "#141416" : "#f4f1e8"
-    readonly property color panelColor: effectiveDarkTheme ? "#202024" : "#fffaf0"
-    readonly property color borderColor: effectiveDarkTheme ? "#3b3a42" : "#ddd3bf"
-    readonly property color textColor: effectiveDarkTheme ? "#f3f0e8" : "#1d1c19"
-    readonly property color mutedTextColor: effectiveDarkTheme ? "#aaa6b4" : "#6b665f"
-    readonly property color accentColor: "#d29a45"
-    readonly property color warnColor: "#6fa8c9"
-
-    color: appBackground
-    Material.theme: effectiveDarkTheme ? Material.Dark : Material.Light
-    Material.accent: accentColor
+    color: K.Theme.page
+    font.family: K.Theme.family
+    font.pixelSize: 13
+    Material.theme: K.Theme.dark ? Material.Dark : Material.Light
+    Material.accent: K.Theme.mark
+    Material.foreground: K.Theme.ink
+    Material.background: K.Theme.panel
 
     QtObject {
         id: controllers
@@ -49,46 +41,36 @@ ApplicationWindow {
                                             || moments.busy || images.busy
     }
 
-    RowLayout {
+    ColumnLayout {
         anchors.fill: parent
         spacing: 0
-
-        K.Sidebar {
-            id: sidebar
-            Layout.fillHeight: true
-            Layout.preferredWidth: collapsed ? collapsedWidth : expandedWidth
-            enabled: !controllers.database.busy
-            activeView: mainWindow.activeView
-            accounts: controllers.database.accountIds
-            selectedAccount: controllers.database.selectedAccount
-            accountBusy: controllers.accountBusy
-            onAccountRequested: function(accountId) {
-                if (!controllers.accountBusy)
-                    controllers.database.selectAccount(accountId)
-            }
-            onViewRequested: function(view) {
-                mainWindow.activeView = view
-            }
-
-            Behavior on Layout.preferredWidth {
-                NumberAnimation {
-                    duration: 180
-                    easing.type: Easing.OutCubic
-                }
-            }
+        K.WindowTitleBar {
+            id: titleBar
+            Layout.fillWidth: true
+            targetWindow: mainWindow
+            collapsed: sidebar.collapsed
+            onToggleSidebar: sidebar.collapsed = !sidebar.collapsed
+            onSystemMenuRequested: function(position) { windowChrome.showSystemMenu(mainWindow, position) }
         }
-
-        ColumnLayout {
+        RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
-
-            K.WindowTitleBar {
-                id: titleBar
-                Layout.fillWidth: true
-                targetWindow: mainWindow
-                onSystemMenuRequested: function(globalPosition) {
-                    windowChrome.showSystemMenu(mainWindow, globalPosition)
+            K.Sidebar {
+                id: sidebar
+                Layout.fillHeight: true
+                enabled: !controllers.database.busy
+                Layout.preferredWidth: collapsed ? 58 : 210
+                activeView: mainWindow.activeView
+                accounts: controllers.database.accountIds
+                selectedAccount: controllers.database.selectedAccount
+                accountBusy: controllers.accountBusy
+                onAccountRequested: function(accountId) {
+                    if (!controllers.accountBusy)
+                        controllers.database.selectAccount(accountId)
+                }
+                onViewRequested: function(view) {
+                    mainWindow.activeView = view
                 }
             }
 
@@ -152,11 +134,16 @@ ApplicationWindow {
                 }
             }
 
-            K.StatusBar {
-                Layout.fillWidth: true
-                status: controllers.database.status
-                version: appVersion
-            }
+        }
+        K.StatusBar {
+            Layout.fillWidth: true
+            status: controllers.database.busy ? "正在扫描本地数据…"
+                  : controllers.decryption.busy ? "正在处理数据库…"
+                  : controllers.messages.busy ? "正在加载消息…"
+                  : controllers.moments.busy ? "正在处理朋友圈数据…"
+                  : controllers.database.hasDatabases ? "本地数据    /    " + controllers.database.databaseCount + " 个数据库    /    " + controllers.decryption.decryptedCount + " 个可用"
+                  : "未找到本地数据"
+            version: appVersion
         }
     }
 
@@ -258,7 +245,7 @@ ApplicationWindow {
 
     FolderDialog {
         id: rootFolderDialog
-        title: "Choose xwechat_files"
+        title: "选择微信数据根目录（xwechat_files）"
         onAccepted: controllers.database.discoverFromUrl(selectedFolder)
     }
 

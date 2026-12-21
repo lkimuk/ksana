@@ -59,7 +59,7 @@ Item {
     Connections {
         target: root.databaseController
         function onAccountReady() {
-            conversationList.positionViewAtBeginning()
+            conversations.positionViewAtBeginning()
             root.autoUseArtifactsAfterDecrypt = false
             if (root.active && root.decryptionController.hasDecryptedSqlites)
                 root.useDecryptedArtifacts(true)
@@ -129,441 +129,146 @@ Item {
         }
     }
 
-    Rectangle {
+    readonly property bool working: decryptionBusy || messageController.busy
+    RowLayout {
         anchors.fill: parent
-        color: "#141416"
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        anchors.margins: 18
-        color: "#202024"
-        radius: 8
-        clip: true
-
-        RowLayout {
-            anchors.fill: parent
-            spacing: 0
-
-            Rectangle {
-                Layout.preferredWidth: 326
-                Layout.fillHeight: true
-                color: "#1a1a1e"
-
+        spacing: 0
+        Rectangle {
+            Layout.preferredWidth: Math.min(316, root.width * 0.36)
+            Layout.fillHeight: true
+            color: Theme.panel
             ColumnLayout {
                 anchors.fill: parent
                 spacing: 0
-
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 56
-                    Layout.leftMargin: 14
-                    Layout.rightMargin: 10
+                    Layout.margins: 14
                     spacing: 8
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-
-                        Text {
-                            text: "Messages"
-                            color: "#f3f0e8"
-                            font.pixelSize: 16
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-
-                        Text {
-                            text: root.conversationCount > 0
-                                  ? root.conversationCount + " conversations"
-                                  : root.messageController && root.messageController.busy
-                                    ? root.messageController.status
-                                    : root.decryptionBusy && root.decryptionController
-                                      ? root.decryptionController.status
-                                      : "Waiting for messages"
-                            color: "#8d8995"
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                    }
-
-                    IconButton {
-                        iconSource: "qrc:/icons/refresh.svg"
-                        ToolTip.text: "Refresh messages"
-                        ToolTip.visible: hovered
-                        enabled: root.decryptionController !== null && root.decryptionController !== undefined
-                                 && !root.decryptionBusy
-                                 && root.hasDiscoveredDatabases
-                        onClicked: root.refreshMessages()
-                    }
-
-                    IconButton {
-                        visible: !root.hasDecryptedArtifacts && !root.decryptionBusy
-                        iconSource: "qrc:/icons/shield.svg"
-                        ToolTip.text: "Decrypt databases"
-                        ToolTip.visible: hovered
-                        enabled: root.messageController !== null && root.messageController !== undefined
-                                 && root.decryptionController !== null && root.decryptionController !== undefined
-                                 && root.hasDiscoveredDatabases
-                        onClicked: root.decryptDiscoveredFromMessages()
-                    }
-
-                    IconButton {
-                        visible: root.hasMessagePath
-                        iconSource: "qrc:/icons/message.svg"
-                        ToolTip.text: "Load messages"
-                        ToolTip.visible: hovered
-                        enabled: root.messageController !== null && root.messageController !== undefined
-                                 && !root.messageController.busy
-                                 && root.hasMessagePath
-                        onClicked: {
-                            root.applySelfUsername()
-                            root.messageController.loadMessages()
-                        }
-                    }
+                    UiText { text: "消息"; font.pixelSize: 18; font.weight: Font.DemiBold }
+                    UiText { text: root.conversationCount ? root.conversationCount + " 个会话" : ""; font.pixelSize: 12; color: Theme.muted; Layout.fillWidth: true }
+                    IconButton { glyph: "sync"; hint: "刷新消息"; enabled: !root.working && root.hasDiscoveredDatabases; onClicked: root.refreshMessages() }
                 }
-
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
                 ListView {
-                    id: conversationList
-
+                    id: conversations
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
-                    model: root.messageController ? root.messageController.conversationModel : null
-
-                    delegate: Rectangle {
-                        id: conversationRow
-
-                        readonly property bool selected: root.messageController
-                                                         && root.messageController.selectedConversationId === model.conversationId
-
-                        width: conversationList.width
-                        height: 72
-                        color: selected ? "#242c3a" : conversationMouse.containsMouse ? "#202127" : "transparent"
-
-                        Rectangle {
-                            visible: conversationRow.selected
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.bottom: parent.bottom
-                            width: 3
-                            color: "#d29a45"
+                    ScrollBar.vertical: ScrollBar {}
+                    model: root.messageController.conversationModel
+                    delegate: AbstractButton {
+                        id: conversation
+                        readonly property bool selected: root.messageController.selectedConversationId === model.conversationId
+                        width: conversations.width
+                        height: 69
+                        padding: 0
+                        leftPadding: 15
+                        rightPadding: 15
+                        hoverEnabled: true
+                        Accessible.name: model.title
+                        onClicked: root.messageController.selectConversation(model.conversationId)
+                        background: Rectangle {
+                            color: conversation.selected ? Theme.selected : conversation.hovered || conversation.visualFocus ? Theme.hover : "transparent"
                         }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 14
-                            anchors.rightMargin: 12
-                            spacing: 10
-
-                            Rectangle {
-                                Layout.preferredWidth: 40
-                                Layout.preferredHeight: 40
-                                radius: 20
-                                color: model.group ? "#2a3b50" : "#303033"
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: model.group ? "群" : model.title.length > 0 ? model.title.charAt(0).toUpperCase() : "#"
-                                    color: "#f3f0e8"
-                                    font.pixelSize: model.group ? 12 : 16
-                                    font.weight: Font.DemiBold
-                                }
-                            }
-
+                        contentItem: RowLayout {
+                            spacing: 11
+                            Avatar { label: model.title.slice(0, 1); symbol: model.group ? "people" : ""; size: 38; color: conversation.selected ? Theme.panel : Theme.selected }
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 5
-
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 8
-
-                                    Text {
-                                        text: model.title
-                                        color: "#f3f0e8"
-                                        font.pixelSize: 13
-                                        font.weight: Font.DemiBold
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                    }
-
-                                    Text {
-                                        text: root.shortTime(model.lastTime)
-                                        color: "#7d7984"
-                                        font.pixelSize: 10
-                                    }
+                                    UiText { text: model.title; font.weight: Font.DemiBold; Layout.fillWidth: true }
+                                    UiText { text: root.shortTime(model.lastTime); font.pixelSize: 11; color: Theme.muted }
                                 }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
-
-                                    Text {
-                                        visible: model.group
-                                        text: "Group"
-                                        color: "#9fb9d1"
-                                        font.pixelSize: 10
-                                        font.weight: Font.DemiBold
-                                    }
-
-                                    Text {
-                                        text: model.preview
-                                        color: "#aaa6b4"
-                                        font.pixelSize: 11
-                                        elide: Text.ElideRight
-                                        maximumLineCount: 1
-                                        Layout.fillWidth: true
-                                    }
-
-                                    Text {
-                                        visible: model.messageCount > 0
-                                        text: model.messageCount
-                                        color: "#66616c"
-                                        font.pixelSize: 10
-                                    }
-                                }
+                                UiText { text: model.preview.replace(/[\r\n]+/g, " "); Layout.fillWidth: true; font.pixelSize: 12; color: Theme.secondary }
                             }
                         }
-
-                        MouseArea {
-                            id: conversationMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.messageController.selectConversation(model.conversationId)
-                        }
                     }
-
                     EmptyStatePanel {
-                        visible: conversationList.count === 0
-                        title: root.messageController && root.messageController.busy
-                               ? "Loading messages"
-                               : root.decryptionBusy
-                                 ? "Decrypting messages"
-                                 : "No conversations"
-                        detail: root.decryptionBusy
-                                ? (root.decryptionController ? root.decryptionController.status : "")
-                                : root.messageController ? root.messageController.status : ""
+                        visible: conversations.count === 0
+                        glyph: "chat"
+                        title: root.working ? "正在加载…" : "暂无会话"
                     }
                 }
             }
         }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                color: "#202024"
-
+        Rectangle { Layout.fillHeight: true; implicitWidth: 1; color: Theme.line }
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
             ColumnLayout {
                 anchors.fill: parent
+                visible: root.hasSelectedConversation
                 spacing: 0
-
-                Rectangle {
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 58
-                    color: "#202024"
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 18
-                        anchors.rightMargin: 14
-                        spacing: 12
-
-                        Rectangle {
-                            visible: root.hasSelectedConversation
-                            Layout.preferredWidth: 38
-                            Layout.preferredHeight: 38
-                            radius: 19
-                            color: root.messageController && root.messageController.selectedConversationGroup ? "#2a3b50" : "#303033"
-
-                            Text {
-                                anchors.centerIn: parent
-                                text: root.messageController && root.messageController.selectedConversationGroup
-                                      ? "群"
-                                      : root.messageController && root.messageController.selectedConversationTitle.length > 0
-                                        ? root.messageController.selectedConversationTitle.charAt(0).toUpperCase()
-                                        : "#"
-                                color: "#f3f0e8"
-                                font.pixelSize: root.messageController && root.messageController.selectedConversationGroup ? 12 : 16
-                                font.weight: Font.DemiBold
-                            }
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 3
-
-                            Text {
-                                text: root.hasSelectedConversation
-                                      ? root.messageController.selectedConversationTitle
-                                      : "Select a conversation"
-                                color: "#f3f0e8"
-                                font.pixelSize: 15
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-
-                            Text {
-                                text: root.hasSelectedConversation
-                                      ? (root.messageController.selectedConversationGroup ? "Group" : "Contact")
-                                        + " · " + root.messageController.selectedConversationMessageCount + " messages"
-                                      : root.conversationCount > 0
-                                        ? "Choose a contact or group on the left"
-                                        : root.decryptionBusy && root.decryptionController
-                                          ? root.decryptionController.status
-                                          : root.messageController ? root.messageController.status : ""
-                                color: "#9a96a2"
-                                font.pixelSize: 11
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                        }
-
-                        Text {
-                            visible: root.messageCount > 0
-                            text: root.messageCount + " total"
-                            color: "#716d78"
-                            font.pixelSize: 11
-                        }
-                    }
+                    Layout.preferredHeight: 61
+                    Layout.leftMargin: 20
+                    Layout.rightMargin: 17
+                    spacing: 10
+                    Glyph { name: root.messageController.selectedConversationGroup ? "people" : "person"; color: Theme.accent; size: 19 }
+                    UiText { text: root.messageController.selectedConversationTitle; font.weight: Font.DemiBold; font.pixelSize: 16; Layout.fillWidth: true }
+                    UiText { text: root.messageController.selectedConversationMessageCount + " 条消息"; color: Theme.muted; font.pixelSize: 12 }
                 }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: "#2c2b32"
-                }
-
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
                 ListView {
-                    id: threadList
-
+                    id: thread
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    spacing: 8
-                    topMargin: 16
-                    bottomMargin: 18
+                    spacing: 15
+                    topMargin: 19
+                    bottomMargin: 19
                     boundsBehavior: Flickable.StopAtBounds
-                    model: root.messageController ? root.messageController.threadMessageModel : null
-
+                    ScrollBar.vertical: ScrollBar {}
+                    model: root.messageController.threadMessageModel
                     onCountChanged: Qt.callLater(positionViewAtEnd)
-
-                    delegate: Item {
-                        id: messageItem
-
-                        readonly property bool outgoing: model.outgoing
-                        readonly property int bubbleMaxWidth: Math.max(280, Math.floor(threadList.width * 0.62))
-
-                        width: threadList.width
-                        height: messageBubble.height + 6
-
-                        Rectangle {
-                            id: messageBubble
-
-                            width: Math.min(messageItem.bubbleMaxWidth, Math.max(210, contentColumn.implicitWidth + 26))
-                            height: contentColumn.implicitHeight + 16
-                            x: messageItem.outgoing ? parent.width - width - 18 : 18
-                            radius: 8
-                            color: messageItem.outgoing ? "#314260" : "#28272d"
-
-                            ColumnLayout {
-                                id: contentColumn
-
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.top: parent.top
-                                anchors.margins: 10
-                                spacing: 6
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-
-                                    Text {
-                                        visible: model.group && !messageItem.outgoing
-                                        text: model.displayName.length > 0 ? model.displayName : model.sender
-                                        color: "#d29a45"
-                                        font.pixelSize: 11
-                                        font.weight: Font.DemiBold
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                    }
-
-                                    Item {
-                                        visible: !(model.group && !messageItem.outgoing)
-                                        Layout.fillWidth: true
-                                    }
-
-                                    Text {
-                                        text: root.shortTime(model.createTime)
-                                        color: messageItem.outgoing ? "#bac8dd" : "#8d8995"
-                                        font.pixelSize: 10
-                                    }
-
-                                    Text {
-                                        visible: messageItem.outgoing
-                                        text: "我"
-                                        color: "#f3d59a"
-                                        font.pixelSize: 11
-                                        font.weight: Font.DemiBold
-                                    }
-                                }
-
-                                Text {
-                                    text: model.content
-                                    color: "#f3f0e8"
-                                    font.pixelSize: 13
-                                    lineHeight: 1.2
-                                    wrapMode: Text.Wrap
-                                    maximumLineCount: 12
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-                            }
-                        }
+                    Connections {
+                        target: root.messageController
+                        function onConversationChanged() { Qt.callLater(thread.positionViewAtEnd) }
                     }
-
-                    EmptyStatePanel {
-                        visible: threadList.count === 0
-                        title: root.messageController && root.messageController.busy
-                               ? "Loading messages"
-                               : root.decryptionBusy
-                                 ? "Decrypting message databases"
-                                 : root.conversationCount > 0
-                                   ? "Select a conversation"
-                                   : !root.hasDecryptedArtifacts
-                                     ? "Preparing messages"
-                                     : root.hasMessagePath ? "No messages loaded" : "Choose a message sqlite"
-                        detail: root.decryptionBusy
-                                ? (root.decryptionController ? root.decryptionController.status : "")
-                                : !root.hasDecryptedArtifacts
-                                  ? (root.hasDiscoveredDatabases
-                                     ? "Using cached artifacts first, then decrypting only when needed."
-                                     : "Discover WeChat databases first.")
-                                  : root.hasMessagePath
-                                    ? (root.messageController ? root.messageController.status : "")
-                                    : "Waiting for decrypted sqlite artifacts."
-                        actionText: !root.hasDecryptedArtifacts
-                                    ? (root.hasDiscoveredDatabases ? (root.decryptionBusy ? "Decrypting" : "Decrypt now") : "Open decrypt")
-                                    : root.hasMessagePath && root.messageController && !root.messageController.busy ? "Load messages" : ""
-                        actionIcon: !root.hasDecryptedArtifacts ? "qrc:/icons/shield.svg" : "qrc:/icons/message.svg"
-                        actionEnabled: !root.decryptionBusy
-                        onActionRequested: {
-                            if (!root.hasDecryptedArtifacts) {
-                                root.hasDiscoveredDatabases ? root.decryptDiscoveredFromMessages() : root.openViewRequested("decrypt")
-                            } else if (root.messageController && root.hasMessagePath) {
-                                root.applySelfUsername()
-                                root.messageController.loadMessages()
+                    delegate: Column {
+                        id: entry
+                        width: thread.width
+                        spacing: 6
+                        UiText {
+                            x: 22
+                            width: parent.width - 44
+                            horizontalAlignment: model.outgoing ? Text.AlignRight : Text.AlignLeft
+                            text: (model.outgoing ? "我   " : model.group ? (model.displayName || model.sender) + "   " : "") + root.shortTime(model.createTime)
+                            font.pixelSize: 11
+                            color: Theme.muted
+                        }
+                        Rectangle {
+                            width: Math.min(entry.width * 0.8, body.implicitWidth + 26)
+                            height: body.height + 18
+                            x: model.outgoing ? entry.width - width - 22 : 22
+                            radius: 8
+                            color: model.outgoing ? Theme.selected : Theme.panel
+                            UiText {
+                                id: body
+                                x: 13; y: 9
+                                width: parent.width - 26
+                                text: model.content
+                                font.pixelSize: 14
+                                wrapMode: Text.Wrap
+                                lineHeight: 1.2
+                                elide: Text.ElideNone
                             }
                         }
                     }
                 }
             }
+            EmptyStatePanel {
+                visible: !root.hasSelectedConversation
+                glyph: "chat"
+                title: root.working ? "正在加载消息…" : root.conversationCount ? "选择一个会话" : root.hasMessagePath ? "未读取到消息" : "当前账号暂无消息数据"
+                detail: root.working || root.conversationCount ? "" : !root.hasDiscoveredDatabases ? "请在数据概览中选择微信数据目录。" : !root.hasMessagePath ? "当前账号的输出目录中没有可用的消息数据库。" : root.messageController.status
+                actionText: root.working || root.conversationCount ? "" : root.hasMessagePath ? "重新加载" : !root.hasDiscoveredDatabases ? "返回概览" : "解密数据库"
+                actionIcon: root.hasMessagePath ? "sync" : !root.hasDiscoveredDatabases ? "overview" : "key"
+                onActionRequested: root.hasMessagePath ? root.refreshMessages() : root.hasDiscoveredDatabases ? root.decryptDiscoveredFromMessages() : root.openViewRequested("overview")
             }
         }
     }

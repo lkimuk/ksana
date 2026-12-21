@@ -2,56 +2,32 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Button {
-    id: root
-
-    property string iconSource: ""
+AbstractButton {
+    id: button
+    property string glyph: ""
     property bool secondary: false
-
-    implicitHeight: 38
-    leftPadding: iconSource.length > 0 ? 14 : 18
-    rightPadding: 18
-    topPadding: 0
-    bottomPadding: 0
+    readonly property color ink: !enabled ? Theme.muted : secondary ? Theme.ink : "white"
+    implicitWidth: Math.max(76, label.implicitWidth + 28 + (glyph ? 23 : 0))
+    implicitHeight: 34
+    padding: 0
     hoverEnabled: true
-
+    focusPolicy: Qt.StrongFocus
+    HoverHandler { cursorShape: button.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
     background: Rectangle {
-        radius: 7
-        color: {
-            if (!root.enabled) {
-                return secondary ? "#26252b" : "#5d4c33"
-            }
-            if (root.down) {
-                return secondary ? "#33323a" : "#b98335"
-            }
-            if (root.hovered) {
-                return secondary ? "#2b2b32" : "#e2ad57"
-            }
-            return secondary ? "#24242a" : "#d29a45"
-        }
-        border.width: secondary ? 1 : 0
-        border.color: "#4a4852"
+        radius: 6
+        color: !button.enabled ? Theme.hover
+             : button.secondary ? (button.down ? Theme.pressed : button.hovered ? Theme.hover : Theme.panel)
+             : button.down ? "#1e5894" : button.hovered ? "#2c7bc2" : Theme.button
+        border.width: button.visualFocus ? 2 : button.secondary && button.enabled ? 1 : 0
+        border.color: button.visualFocus ? Theme.accent : Theme.edge
+        Behavior on color { ColorAnimation { duration: 90 } }
     }
-
-    contentItem: RowLayout {
-        spacing: 8
-        Image {
-            visible: root.iconSource.length > 0
-            source: root.iconSource
-            sourceSize.width: 15
-            sourceSize.height: 15
-            Layout.preferredWidth: 15
-            Layout.preferredHeight: 15
-            Layout.alignment: Qt.AlignVCenter
-        }
-        Text {
-            text: root.text
-            color: root.secondary ? "#f2efe7" : "#17130d"
-            font.pixelSize: 13
-            font.weight: Font.DemiBold
-            elide: Text.ElideRight
-            verticalAlignment: Text.AlignVCenter
-            Layout.alignment: Qt.AlignVCenter
+    contentItem: Item {
+        Row {
+            anchors.centerIn: parent
+            spacing: 7
+            Glyph { visible: button.glyph !== ""; name: button.glyph; size: 16; color: button.ink; anchors.verticalCenter: parent.verticalCenter }
+            UiText { id: label; text: button.text; color: button.ink; font.weight: Font.Medium }
         }
     }
 }
