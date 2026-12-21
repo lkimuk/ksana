@@ -9,5 +9,25 @@
   "[c]": {
     "editor.defaultFormatter": "ms-vscode.cpptools",
     "editor.formatOnSave": true
-  }
+  },
+  "aiPolicy.enabled": false,
+  "aiPolicy.agents": [
+    "codex",
+    "claude"
+  ],
+  "aiPolicy.packs": [],
+  "aiPolicy.policyRoot": "",
+  "aiPolicy.autoInstall": true,
+  "aiPolicy.embeddingProvider": "",
+  "aiPolicy.embeddingBaseUrl": "",
+  "aiPolicy.embeddingApiKey": "",
+  "aiPolicy.embeddingModel": "",
+  "aiPolicy.embeddingLocalModel": "",
+  "aiPolicy.embeddingTimeout": "",
+  "aiPolicy.gitCommitStyle": "auto",
+  "aiPolicy.postRefine": "standard",
+  "aiPolicy.postRefinePacks": [
+    "generic.production_refinement"
+  ],
+  "aiPolicy.verifyTarget": ""
 }
