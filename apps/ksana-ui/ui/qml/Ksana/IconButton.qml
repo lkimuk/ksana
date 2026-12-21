@@ -1,34 +1,35 @@
 import QtQuick
 import QtQuick.Controls
 
-ToolButton {
-    id: root
-
-    property string iconSource: ""
-    property color normalColor: "transparent"
-    property color hoverColor: "#292830"
-    property color pressColor: "#34323b"
-    property color iconColor: "#f3f0e8"
-
-    width: 36
-    height: 32
+AbstractButton {
+    id: control
+    required property string glyph
+    property string hint: ""
+    property int size: 17
+    property bool framed: false
+    implicitWidth: 32
+    implicitHeight: 32
     padding: 0
     hoverEnabled: true
-    display: AbstractButton.IconOnly
-
+    focusPolicy: Qt.StrongFocus
+    Accessible.name: hint
+    ToolTip.text: hint
+    ToolTip.delay: 450
+    ToolTip.visible: hovered && hint !== ""
+    HoverHandler { cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
     background: Rectangle {
-        radius: 6
-        color: root.down ? root.pressColor : root.hovered ? root.hoverColor : root.normalColor
+        color: control.down ? Theme.pressed : control.hovered ? Theme.hover : "transparent"
+        border.width: control.visualFocus || control.framed ? 1 : 0
+        border.color: control.visualFocus ? Theme.accent : Theme.line
+        radius: 5
     }
-
     contentItem: Item {
-        Image {
+        Glyph {
             anchors.centerIn: parent
-            width: 16
-            height: 16
-            source: root.iconSource
-            sourceSize.width: 16
-            sourceSize.height: 16
+            name: control.glyph
+            size: control.size
+            color: control.hovered || control.visualFocus ? Theme.accent : Theme.secondary
+            opacity: control.enabled ? 1 : 0.45
         }
     }
 }

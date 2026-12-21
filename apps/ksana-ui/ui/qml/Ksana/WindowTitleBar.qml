@@ -5,135 +5,62 @@ import QtQuick.Window
 
 Rectangle {
     id: root
-
-    property Window targetWindow
-    readonly property bool maximized: targetWindow ? windowChrome.isMaximized(targetWindow) : false
-
+    required property Window targetWindow
+    required property bool collapsed
+    readonly property bool maximized: targetWindow.visibility === Window.Maximized
     signal systemMenuRequested(point globalPosition)
-
-    implicitHeight: 40
-    color: "#444341"
-
-    Rectangle {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        height: 1
-        color: "#444341"
-        z: 2
+    signal toggleSidebar()
+    implicitHeight: 36
+    color: Theme.chrome
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.line }
+    function toggleMaximize() {
+        maximized ? targetWindow.showNormal() : targetWindow.showMaximized()
     }
-
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.RightButton
-        onDoubleClicked: {
-            if (!targetWindow) {
-                return
-            }
-            if (targetWindow.visibility === Window.Maximized) {
-                targetWindow.showNormal()
-            } else {
-                targetWindow.showMaximized()
-            }
-        }
+        onDoubleClicked: function(mouse) { if (mouse.button === Qt.LeftButton) root.toggleMaximize() }
         onPressed: function(mouse) {
-            if (!targetWindow) {
-                return
-            }
-            if (mouse.button === Qt.RightButton) {
+            if (mouse.button === Qt.RightButton)
                 root.systemMenuRequested(root.mapToGlobal(Qt.point(mouse.x, mouse.y)))
-                return
-            }
-            targetWindow.startSystemMove()
+            else
+                root.targetWindow.startSystemMove()
         }
     }
-
-    Row {
-        id: windowButtons
-
-        anchors.top: parent.top
-        anchors.right: parent.right
-        width: 144
-        height: parent.height
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: 11
+        anchors.bottomMargin: 1
         spacing: 0
-
-        WindowControlButton {
-            height: parent.height
-            buttonType: "minimize"
-            description: "Minimize"
-            onClicked: {
-                if (root.targetWindow) {
-                    root.targetWindow.showMinimized()
-                }
-            }
-        }
-
-        WindowControlButton {
-            height: parent.height
-            buttonType: root.maximized ? "restore" : "maximize"
-            description: root.maximized ? "Restore" : "Maximize"
-            onClicked: {
-                if (!root.targetWindow) {
-                    return
-                }
-                if (root.targetWindow.visibility === Window.Maximized) {
-                    root.targetWindow.showNormal()
-                } else {
-                    root.targetWindow.showMaximized()
-                }
-            }
-        }
-
-        WindowControlButton {
-            height: parent.height
-            buttonType: "close"
-            description: "Close"
-            onClicked: {
-                if (root.targetWindow) {
-                    root.targetWindow.close()
-                }
-            }
-        }
+        Image { source: "qrc:/icons/ksana.svg"; sourceSize: Qt.size(44, 44); Layout.preferredWidth: 22; Layout.preferredHeight: 22; mipmap: true }
+        UiText { text: "Ksana"; font.family: "Segoe UI"; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.leftMargin: 7 }
+        Rectangle { Layout.leftMargin: 15; Layout.rightMargin: 7; implicitWidth: 1; implicitHeight: 15; color: Theme.edge }
+        IconButton { glyph: "panel"; hint: root.collapsed ? "展开侧栏" : "收起侧栏"; size: 16; onClicked: root.toggleSidebar() }
+        Item { Layout.fillWidth: true }
+        IconButton { glyph: Theme.dark ? "sun" : "moon"; hint: Theme.dark ? "切换到浅色" : "切换到深色"; onClicked: Theme.toggle() }
+        Rectangle { Layout.leftMargin: 8; Layout.rightMargin: 6; implicitWidth: 1; implicitHeight: 15; color: Theme.edge }
+        WindowButton { text: "最小化"; mark: "\uE921"; onClicked: root.targetWindow.showMinimized() }
+        WindowButton { text: root.maximized ? "还原" : "最大化"; mark: root.maximized ? "\uE923" : "\uE922"; onClicked: root.toggleMaximize() }
+        WindowButton { text: "关闭"; mark: "\uE8BB"; closeButton: true; onClicked: root.targetWindow.close() }
     }
-
-    component WindowControlButton: ToolButton {
+    component WindowButton: AbstractButton {
         id: control
-
-        property string buttonType: "minimize"
-        property string description: ""
-        readonly property string iconGlyph: {
-            if (buttonType === "minimize") {
-                return "\uE921"
-            }
-            if (buttonType === "maximize") {
-                return "\uE922"
-            }
-            if (buttonType === "restore") {
-                return "\uE923"
-            }
-            return "\uE8BB"
-        }
-        readonly property bool closeButton: buttonType === "close"
-
-        implicitWidth: 48
-        implicitHeight: 40
+        required property string mark
+        property bool closeButton: false
+        Layout.fillHeight: true
+        implicitWidth: 46
         padding: 0
         hoverEnabled: true
-        ToolTip.text: description
+        ToolTip.text: text
         ToolTip.visible: hovered
-
+        ToolTip.delay: 500
         background: Rectangle {
-            radius: 0
-            color: control.down
-                   ? (control.closeButton ? "#a82215" : "#55524e")
-                   : control.hovered
-                     ? (control.closeButton ? "#c42b1c" : "#504e4b")
-                     : "transparent"
+            color: control.down ? (control.closeButton ? "#ac1e2a" : Theme.pressed)
+                 : control.hovered || control.visualFocus ? (control.closeButton ? "#c42b32" : Theme.hover) : "transparent"
         }
-
         contentItem: Text {
-            text: control.iconGlyph
-            color: control.closeButton && control.hovered ? "#ffffff" : "#f3f0e8"
+            text: control.mark
+            color: control.closeButton && (control.hovered || control.visualFocus) ? "white" : Theme.ink
             font.family: "Segoe MDL2 Assets"
             font.pixelSize: 10
             horizontalAlignment: Text.AlignHCenter
