@@ -7,6 +7,7 @@
 #include <QFutureWatcher>
 #include <QObject>
 #include <QSortFilterProxyModel>
+#include <QVariantList>
 
 class MessageController : public QObject {
     Q_OBJECT
@@ -29,6 +30,17 @@ class MessageController : public QObject {
     Q_PROPERTY(bool selectedConversationGroup READ selectedConversationGroup NOTIFY conversationChanged)
     Q_PROPERTY(int selectedConversationMessageCount READ selectedConversationMessageCount NOTIFY conversationChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(bool heatmapBusy READ heatmapBusy NOTIFY heatmapChanged)
+    Q_PROPERTY(QString heatmapConversationId READ heatmapConversationId NOTIFY heatmapChanged)
+    Q_PROPERTY(QString heatmapTitle READ heatmapTitle NOTIFY heatmapChanged)
+    Q_PROPERTY(QString heatmapRangeText READ heatmapRangeText NOTIFY heatmapChanged)
+    Q_PROPERTY(QString heatmapError READ heatmapError NOTIFY heatmapChanged)
+    Q_PROPERTY(QVariantList heatmapCells READ heatmapCells NOTIFY heatmapChanged)
+    Q_PROPERTY(QVariantList heatmapMonthLabels READ heatmapMonthLabels NOTIFY heatmapChanged)
+    Q_PROPERTY(int heatmapTotalCount READ heatmapTotalCount NOTIFY heatmapChanged)
+    Q_PROPERTY(int heatmapActiveDays READ heatmapActiveDays NOTIFY heatmapChanged)
+    Q_PROPERTY(int heatmapMaxCount READ heatmapMaxCount NOTIFY heatmapChanged)
+    Q_PROPERTY(int heatmapLongestStreak READ heatmapLongestStreak NOTIFY heatmapChanged)
 
 public:
     explicit MessageController(QObject* parent = nullptr);
@@ -52,6 +64,17 @@ public:
     [[nodiscard]] bool selectedConversationGroup() const noexcept;
     [[nodiscard]] int selectedConversationMessageCount() const noexcept;
     [[nodiscard]] QString status() const;
+    [[nodiscard]] bool heatmapBusy() const noexcept;
+    [[nodiscard]] QString heatmapConversationId() const;
+    [[nodiscard]] QString heatmapTitle() const;
+    [[nodiscard]] QString heatmapRangeText() const;
+    [[nodiscard]] QString heatmapError() const;
+    [[nodiscard]] QVariantList heatmapCells() const;
+    [[nodiscard]] QVariantList heatmapMonthLabels() const;
+    [[nodiscard]] int heatmapTotalCount() const noexcept;
+    [[nodiscard]] int heatmapActiveDays() const noexcept;
+    [[nodiscard]] int heatmapMaxCount() const noexcept;
+    [[nodiscard]] int heatmapLongestStreak() const noexcept;
 
     void setMessageDbPath(const QString& value);
     void setContactsDbPath(const QString& value);
@@ -65,6 +88,8 @@ public:
     Q_INVOKABLE void filterConversations(const QString& query) { filteredConversations_.setFilterFixedString(query.trimmed()); }
     Q_INVOKABLE void loadMessages();
     Q_INVOKABLE void selectConversation(const QString& conversationId);
+    Q_INVOKABLE void openHeatmap(const QString& conversationId, const QString& title);
+    Q_INVOKABLE void clearHeatmap();
     Q_INVOKABLE void clear();
     void resetAccount(const QString& subdirectory);
 
@@ -84,12 +109,30 @@ public:
         int outgoingCount = 0;
     };
 
+    struct HeatmapRequest {
+        QString messageDbPath;
+        QString conversationId;
+    };
+
+    struct HeatmapResult {
+        QString conversationId;
+        QVariantList cells;
+        QVariantList monthLabels;
+        QString rangeText;
+        QString error;
+        int totalCount = 0;
+        int activeDays = 0;
+        int maxCount = 0;
+        int longestStreak = 0;
+    };
+
 signals:
     void busyChanged();
     void optionsChanged();
     void summaryChanged();
     void conversationChanged();
     void statusChanged();
+    void heatmapChanged();
 
 private:
     void setBusy(bool value);
@@ -97,12 +140,15 @@ private:
     void rebuildConversations();
     void updateThreadMessages();
     void finish(Result result);
+    void cancelHeatmap();
+    void resetHeatmap();
 
     ChatMessageListModel messageModel_;
     ChatConversationListModel conversationModel_;
     QSortFilterProxyModel filteredConversations_;
     ChatMessageListModel threadMessageModel_;
     QFutureWatcher<Result>* watcher_ = nullptr;
+    QFutureWatcher<HeatmapResult>* heatmapWatcher_ = nullptr;
     bool busy_ = false;
     QString messageDbPath_;
     QString contactsDbPath_;
@@ -118,6 +164,17 @@ private:
     bool selectedConversationGroup_ = false;
     int selectedConversationMessageCount_ = 0;
     QString status_ = QStringLiteral("Ready");
+    bool heatmapBusy_ = false;
+    QString heatmapConversationId_;
+    QString heatmapTitle_;
+    QString heatmapRangeText_;
+    QString heatmapError_;
+    QVariantList heatmapCells_;
+    QVariantList heatmapMonthLabels_;
+    int heatmapTotalCount_ = 0;
+    int heatmapActiveDays_ = 0;
+    int heatmapMaxCount_ = 0;
+    int heatmapLongestStreak_ = 0;
 };
 
 #endif // KSANA_UI_MESSAGE_CONTROLLER_H

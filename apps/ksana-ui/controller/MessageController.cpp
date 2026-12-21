@@ -4,15 +4,19 @@
 
 #include <ksana/ksana.h>
 
+#include <QDate>
 #include <QDateTime>
 #include <QDir>
 #include <QtConcurrent>
+#include <QVariantMap>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -217,6 +221,107 @@ MessageController::Result load_messages_worker(MessageController::Request reques
     return result;
 }
 
+MessageController::HeatmapResult build_heatmap(MessageController::HeatmapRequest request)
+{
+    MessageController::HeatmapResult result;
+    result.conversationId = request.conversationId;
+
+    constexpr int weeks = 53;
+    const QDate today = QDate::currentDate();
+    const QDate weekMonday = today.addDays(1 - today.dayOfWeek());
+    const QDate start = weekMonday.addDays(-(weeks - 1) * 7);
+    const QDate end = weekMonday.addDays(6);
+    result.rangeText = QStringLiteral("%1 至 %2")
+        .arg(start.toString(QStringLiteral("yyyy-MM-dd")), end.toString(QStringLiteral("yyyy-MM-dd")));
+
+    const qint64 epochJulianDay = QDate(1970, 1, 1).toJulianDay();
+    std::vector<int> dayCounts(weeks * 7, 0);
+    try {
+        ksana::core::chat_frequency_options options;
+        options.message_db_path = ksana::ui::qStringToPath(request.messageDbPath);
+        options.conversation = request.conversationId.toStdString();
+        options.from_time = start.startOfDay().toSecsSinceEpoch();
+        options.to_time = end.addDays(1).startOfDay().toSecsSinceEpoch();
+        for (const auto& item : ksana::core::summarize_chat_message_daily_counts(options)) {
+            const QDate date = QDate::fromJulianDay(epochJulianDay + item.day);
+            const int offset = static_cast<int>(start.daysTo(date));
+            if (offset < 0 || offset >= weeks * 7 || date > today) {
+                continue;
+            }
+            dayCounts[static_cast<std::size_t>(offset)] = static_cast<int>(
+                std::min<std::size_t>(item.count, static_cast<std::size_t>(std::numeric_limits<int>::max())));
+        }
+    }
+    catch (const std::exception& error) {
+        result.error = QString::fromUtf8(error.what());
+    }
+
+    int maxCount = 0;
+    int totalCount = 0;
+    int activeDays = 0;
+    int longestStreak = 0;
+    int currentStreak = 0;
+    for (int offset = 0; offset < weeks * 7; ++offset) {
+        const QDate date = start.addDays(offset);
+        if (date > today) {
+            break;
+        }
+        const int count = dayCounts[static_cast<std::size_t>(offset)];
+        if (count <= 0) {
+            currentStreak = 0;
+            continue;
+        }
+        ++activeDays;
+        maxCount = std::max(maxCount, count);
+        totalCount = std::min(totalCount + count, std::numeric_limits<int>::max());
+        ++currentStreak;
+        longestStreak = std::max(longestStreak, currentStreak);
+    }
+
+    const double maxLog = std::log(static_cast<double>(maxCount) + 1.0);
+    result.cells.reserve(weeks * 7);
+    for (int offset = 0; offset < weeks * 7; ++offset) {
+        const QDate date = start.addDays(offset);
+        const int count = dayCounts[static_cast<std::size_t>(offset)];
+        int level = 0;
+        if (count > 0 && maxLog > 0.0) {
+            const double scaled = 4.0 * std::log(static_cast<double>(count) + 1.0) / maxLog;
+            level = 1 + std::clamp(static_cast<int>(std::floor(scaled)), 0, 3);
+        }
+        QVariantMap cell;
+        cell.insert(QStringLiteral("date"), date.toString(QStringLiteral("yyyy-MM-dd")));
+        cell.insert(QStringLiteral("count"), count);
+        cell.insert(QStringLiteral("level"), level);
+        cell.insert(QStringLiteral("future"), date > today);
+        result.cells.push_back(std::move(cell));
+    }
+
+    QVector<QPair<int, QString>> monthLabels;
+    for (QDate date = start; date <= end && date <= today; date = date.addDays(1)) {
+        if (date.day() != 1) {
+            continue;
+        }
+        const int column = static_cast<int>(start.daysTo(date)) / 7;
+        monthLabels.append({column, QStringLiteral("%1月").arg(date.month())});
+    }
+    if (monthLabels.isEmpty() || monthLabels.first().first >= 3) {
+        monthLabels.prepend({0, QStringLiteral("%1月").arg(start.month())});
+    }
+    result.monthLabels.reserve(monthLabels.size());
+    for (const auto& [column, text] : monthLabels) {
+        QVariantMap label;
+        label.insert(QStringLiteral("column"), column);
+        label.insert(QStringLiteral("text"), text);
+        result.monthLabels.push_back(std::move(label));
+    }
+
+    result.totalCount = totalCount;
+    result.activeDays = activeDays;
+    result.maxCount = maxCount;
+    result.longestStreak = longestStreak;
+    return result;
+}
+
 } // namespace
 
 MessageController::MessageController(QObject* parent)
@@ -230,6 +335,7 @@ MessageController::MessageController(QObject* parent)
 
 MessageController::~MessageController()
 {
+    cancelHeatmap();
     if (watcher_) {
         watcher_->cancel();
         watcher_->waitForFinished();
@@ -254,6 +360,17 @@ QString MessageController::selectedConversationTitle() const { return selectedCo
 bool MessageController::selectedConversationGroup() const noexcept { return selectedConversationGroup_; }
 int MessageController::selectedConversationMessageCount() const noexcept { return selectedConversationMessageCount_; }
 QString MessageController::status() const { return status_; }
+bool MessageController::heatmapBusy() const noexcept { return heatmapBusy_; }
+QString MessageController::heatmapConversationId() const { return heatmapConversationId_; }
+QString MessageController::heatmapTitle() const { return heatmapTitle_; }
+QString MessageController::heatmapRangeText() const { return heatmapRangeText_; }
+QString MessageController::heatmapError() const { return heatmapError_; }
+QVariantList MessageController::heatmapCells() const { return heatmapCells_; }
+QVariantList MessageController::heatmapMonthLabels() const { return heatmapMonthLabels_; }
+int MessageController::heatmapTotalCount() const noexcept { return heatmapTotalCount_; }
+int MessageController::heatmapActiveDays() const noexcept { return heatmapActiveDays_; }
+int MessageController::heatmapMaxCount() const noexcept { return heatmapMaxCount_; }
+int MessageController::heatmapLongestStreak() const noexcept { return heatmapLongestStreak_; }
 
 void MessageController::setMessageDbPath(const QString& value)
 {
@@ -359,6 +476,91 @@ void MessageController::selectConversation(const QString& conversationId)
     updateThreadMessages();
 }
 
+void MessageController::openHeatmap(const QString& conversationId, const QString& title)
+{
+    if (conversationId.trimmed().isEmpty() || messageDbPath_.trimmed().isEmpty()) {
+        return;
+    }
+
+    cancelHeatmap();
+    heatmapConversationId_ = conversationId;
+    heatmapTitle_ = title.trimmed().isEmpty() ? conversationId : title.trimmed();
+    heatmapBusy_ = true;
+    heatmapRangeText_.clear();
+    heatmapError_.clear();
+    heatmapCells_.clear();
+    heatmapMonthLabels_.clear();
+    heatmapTotalCount_ = 0;
+    heatmapActiveDays_ = 0;
+    heatmapMaxCount_ = 0;
+    heatmapLongestStreak_ = 0;
+    emit heatmapChanged();
+
+    heatmapWatcher_ = new QFutureWatcher<HeatmapResult>(this);
+    connect(heatmapWatcher_, &QFutureWatcher<HeatmapResult>::finished, this, [this]() {
+        if (!heatmapWatcher_) {
+            return;
+        }
+        auto result = heatmapWatcher_->result();
+        heatmapWatcher_->deleteLater();
+        heatmapWatcher_ = nullptr;
+        if (result.conversationId != heatmapConversationId_) {
+            return;
+        }
+        heatmapBusy_ = false;
+        heatmapRangeText_ = std::move(result.rangeText);
+        heatmapError_ = std::move(result.error);
+        heatmapCells_ = std::move(result.cells);
+        heatmapMonthLabels_ = std::move(result.monthLabels);
+        heatmapTotalCount_ = result.totalCount;
+        heatmapActiveDays_ = result.activeDays;
+        heatmapMaxCount_ = result.maxCount;
+        heatmapLongestStreak_ = result.longestStreak;
+        emit heatmapChanged();
+    });
+    heatmapWatcher_->setFuture(QtConcurrent::run(build_heatmap, HeatmapRequest{
+        .messageDbPath = messageDbPath_,
+        .conversationId = conversationId,
+    }));
+}
+
+void MessageController::clearHeatmap()
+{
+    resetHeatmap();
+}
+
+void MessageController::cancelHeatmap()
+{
+    if (!heatmapWatcher_) {
+        return;
+    }
+    heatmapWatcher_->disconnect(this);
+    heatmapWatcher_->cancel();
+    heatmapWatcher_->deleteLater();
+    heatmapWatcher_ = nullptr;
+}
+
+void MessageController::resetHeatmap()
+{
+    cancelHeatmap();
+    if (heatmapConversationId_.isEmpty() && !heatmapBusy_ && heatmapCells_.isEmpty()
+        && heatmapError_.isEmpty() && heatmapTitle_.isEmpty()) {
+        return;
+    }
+    heatmapBusy_ = false;
+    heatmapConversationId_.clear();
+    heatmapTitle_.clear();
+    heatmapRangeText_.clear();
+    heatmapError_.clear();
+    heatmapCells_.clear();
+    heatmapMonthLabels_.clear();
+    heatmapTotalCount_ = 0;
+    heatmapActiveDays_ = 0;
+    heatmapMaxCount_ = 0;
+    heatmapLongestStreak_ = 0;
+    emit heatmapChanged();
+}
+
 void MessageController::resetAccount(const QString& subdirectory)
 {
     clear();
@@ -371,6 +573,7 @@ void MessageController::resetAccount(const QString& subdirectory)
 
 void MessageController::clear()
 {
+    resetHeatmap();
     if (busy_) {
         return;
     }
