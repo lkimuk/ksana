@@ -1,5 +1,9 @@
 # Windows Weixin SQLCipher Key Analysis Tutorial
 
+> 更新（2026-12-21）：本机微信已升级到 4.2.0.53，4.1.10.53 的 codec-context mask 方案在 4.2 失效。
+> 当前正式实现改为扫描 XOR 混淆的 `com.Tencent.WCDB.Config.Cipher` blob，详见文末第 18 节。
+> 第 1–17 节保留为 4.1.10.53 的分析记录。
+
 本文记录一次从零分析 Windows 微信新版数据库密钥的过程。目标很明确：
 
 > 找到能通过数据库 page HMAC 验证的 32 字节 SQLCipher `enc_key`。
@@ -1383,3 +1387,97 @@ message_0.db: key found, decrypted successfully
 ```
 
 这说明新版路线已经成立，并且已接入 `ksana` 正式解密流程。
+
+## 18. 微信 4.2.0.53 更新：Config.Cipher 混淆 blob
+
+本机微信升级到 `4.2.0.53` 后，4.1.10.53 的 codec-context 方案失效：
+
+- 旧 32 字节 codec mask `55e89c9f...2a33adaf` 在新版 `Weixin.dll` 中已经不存在。
+- 按旧结构扫描运行中的 4.2.0.53 进程仍能命中大量形状相似的候选上下文，但 raw buffer、旧 mask、新 mask 都无法通过 HMAC 验证。
+- 说明 4.2 的运行时代码不再把可验证 key 以 4.1 的结构暴露在内存里。
+
+### 18.1 新路径：WCDB Config.Cipher blob
+
+从 4.1.10 起，WCDB 运行时会缓存 `com.Tencent.WCDB.Config.Cipher` 配置对象。该对象中的配置 blob
+在内存里是 XOR 混淆状态，解混淆后是标准的 SQLCipher key/salt 字面量：
+
+```text
+blob[i] ^ config_cipher_mask[i % 32]
+-> x'<64 hex enc_key><32 hex salt>'
+```
+
+固定 32 字节 mask：
+
+```text
+d2c7442458020000004889442450488b450048844c2448488944254048584c24
+```
+
+该常量在 `Weixin.dll` 4.2.0.53 中位于 `.rdata`，有两处拷贝：
+
+```text
+file=0x92f4630 rva=0x92f5230
+file=0x92f46d0 rva=0x92f52d0
+```
+
+（image base `0x180000000`，VA = base + RVA。）
+
+4.2.0.53 实测：
+
+- 进程内存中共扫到 9 个可解混淆的 blob。
+- 其中 8 个解出的 key 通过 SQLCipher page 1 HMAC 验证并匹配本地数据库
+  （`contact.db`、`contact_fts.db`、`favorite.db`、`head_image.db`、`message_fts.db`、
+  `message_resource.db`、`solitaire.db`、`weclaw.db`）。
+- 剩余 1 个 blob 的 salt 没有匹配到当前本地库，可能是其它账号/历史状态的数据。
+
+缺点：只有被微信进程加载过的数据库才有对应的 Config.Cipher blob；未加载的库暂时扫不到，
+等微信访问该库后再扫描即可。
+
+### 18.2 正式接入
+
+`src/core/key_finder.cpp` 的 `database_key_search` 在扫描进程内存时同时识别两种字面量：
+
+```text
+明文    x'<key><salt>'
+混淆    x'<key><salt>' XOR config_cipher_mask（逐字节循环）
+```
+
+旧 4.1.10.53 的 `codec_context_key_search` 继续保留，作为老客户端的兼容回退。
+最终仍由 `validate_key(db, candidate)` 做 page 1 HMAC 验证，通过后才返回。
+
+端到端验证命令（`--key-cache` 指向一个空缓存以强制走进程内存扫描）：
+
+```powershell
+.\build_ui\examples\Debug\verify_dbs.exe `
+  --key-cache .tmp\empty_cache.txt `
+  --output-dir .tmp\verify_out `
+  "C:\Users\<user>\Documents\xwechat_files\<account>\db_storage\contact\contact.db"
+```
+
+实测输出：
+
+```text
+verified candidates: 1
+decrypted contact.db -> .tmp\verify_out\contact.db.sqlite
+decrypted count: 1
+```
+
+静态核对新版本 mask 位置：
+
+```powershell
+.\build_ui\examples\Debug\analyze_weixin_sqlcipher.exe --mask
+```
+
+该工具会自动发现 `D:/Weixin/<版本>/Weixin.dll` 中最新版本，并同时报告旧 codec mask
+和新 config-cipher mask 是否存在于 DLL 中。
+
+### 18.3 版本升级时的排查顺序
+
+如果后续微信升级后 HMAC 不再通过：
+
+1. 用 `analyze_weixin_sqlcipher.exe --mask` 确认 config-cipher mask 是否还在 DLL 中。
+2. 若 mask 变了，在 `Weixin.dll` 的 `.rdata` 中寻找新的 32 字节常量（它通常仍位于
+   `com.Tencent.WCDB.Config.Cipher` 字符串附近的常量区，或被 `xorps xmm, [rip+disp]` /
+   `lea r8, [rip+disp]` 引用）。
+3. 用运行中的微信进程内存验证：对内存里所有可能的 blob 位置尝试 XOR 新 mask，
+   看是否得到 `x'<96 hex>'` 并通过 page 1 HMAC。
+4. 更新 `src/core/key_finder.cpp` 中的 `config_cipher_mask` 并重新跑 `verify_dbs`。
