@@ -9,6 +9,10 @@
 #include <QSortFilterProxyModel>
 #include <QVariantList>
 
+#include <memory>
+
+struct MessageHistory;
+
 class MessageController : public QObject {
     Q_OBJECT
     Q_PROPERTY(ChatMessageListModel* messageModel READ messageModel CONSTANT)
@@ -16,6 +20,9 @@ class MessageController : public QObject {
     Q_PROPERTY(ChatConversationListModel* conversationModel READ conversationModel CONSTANT)
     Q_PROPERTY(ChatMessageListModel* threadMessageModel READ threadMessageModel CONSTANT)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool hasOlderMessages READ hasOlderMessages NOTIFY pagingChanged)
+    Q_PROPERTY(bool pageLoading READ pageLoading NOTIFY pagingChanged)
+    Q_PROPERTY(QString pageError READ pageError NOTIFY pagingChanged)
     Q_PROPERTY(QString messageDbPath READ messageDbPath WRITE setMessageDbPath NOTIFY optionsChanged)
     Q_PROPERTY(QString contactsDbPath READ contactsDbPath WRITE setContactsDbPath NOTIFY optionsChanged)
     Q_PROPERTY(QString headImagesDbPath READ headImagesDbPath WRITE setHeadImagesDbPath NOTIFY optionsChanged)
@@ -52,6 +59,9 @@ public:
     [[nodiscard]] ChatMessageListModel* threadMessageModel();
     [[nodiscard]] bool busy() const noexcept;
     [[nodiscard]] QString messageDbPath() const;
+    [[nodiscard]] bool hasOlderMessages() const;
+    [[nodiscard]] bool pageLoading() const { return pageWatcher_ != nullptr; }
+    [[nodiscard]] QString pageError() const { return pageError_; }
     [[nodiscard]] QString contactsDbPath() const;
     [[nodiscard]] QString headImagesDbPath() const;
     [[nodiscard]] QString avatarOutputDir() const;
@@ -87,18 +97,22 @@ public:
     void setLimitPerTable(int value);
 
     [[nodiscard]] QAbstractItemModel* filteredConversations() { return &filteredConversations_; }
-    Q_INVOKABLE void filterConversations(const QString& query) { filteredConversations_.setFilterFixedString(query.trimmed()); }
-    Q_INVOKABLE void loadMessages();
+    Q_INVOKABLE void useMessageArtifacts(const QStringList& paths);
+    Q_INVOKABLE void loadOlderMessages();
+    Q_INVOKABLE void filterConversations(const QString& query);
+    Q_INVOKABLE void loadMessages(const QString& emoticonDbPath = {});
     Q_INVOKABLE void selectConversation(const QString& conversationId);
     Q_INVOKABLE void openHeatmap(const QString& conversationId, const QString& title);
     Q_INVOKABLE void clearHeatmap();
     Q_INVOKABLE void clear();
-    void resetAccount(const QString& subdirectory);
+    void resetAccount(const QString& subdirectory, const QString& accountRoot = {});
 
     struct Request {
-        QString messageDbPath;
+        QStringList paths;
         QString contactsDbPath;
         QString headImagesDbPath;
+        QString emoticonDbPath;
+        QString accountRoot;
         QString avatarOutputDir;
         QString selfUsername;
         bool groupOnly = false;
@@ -106,13 +120,21 @@ public:
     };
 
     struct Result {
-        QVector<ChatMessageListEntry> entries;
+        std::shared_ptr<MessageHistory> history;
+        QVector<ChatMessageListEntry> previews;
+        QVector<ChatConversationListEntry> conversations;
+        QVector<ChatMessageListEntry> thread;
         QString status;
-        int outgoingCount = 0;
+        int total = 0;
+    };
+
+    struct Page {
+        QVector<ChatMessageListEntry> entries;
+        QString error;
     };
 
     struct HeatmapRequest {
-        QString messageDbPath;
+        std::shared_ptr<MessageHistory> history;
         QString conversationId;
     };
 
@@ -133,14 +155,19 @@ signals:
     void optionsChanged();
     void summaryChanged();
     void conversationChanged();
+    void pagingChanged();
+    void threadReady();
+    void prependingHistory(int count);
+    void historyPrepended();
     void statusChanged();
     void heatmapChanged();
 
 private:
     void setBusy(bool value);
     void setStatus(QString status);
-    void rebuildConversations();
-    void updateThreadMessages();
+    void cancelPage();
+    void startPage(int offset);
+    void setSelection(const ChatConversationListEntry& conversation);
     void finish(Result result);
     void cancelHeatmap();
     void resetHeatmap();
@@ -152,10 +179,15 @@ private:
     QFutureWatcher<Result>* watcher_ = nullptr;
     QFutureWatcher<HeatmapResult>* heatmapWatcher_ = nullptr;
     bool busy_ = false;
-    QString messageDbPath_;
+    QStringList paths_;
+    std::shared_ptr<MessageHistory> history_;
+    QFutureWatcher<Page>* pageWatcher_ = nullptr;
+    QString pageError_;
+    QUrl selectedAvatar_;
     QString contactsDbPath_;
     QString headImagesDbPath_;
     QString accountSubdirectory_;
+    QString accountRoot_;
     QString avatarOutputDir_;
     QString selfUsername_;
     bool groupOnly_ = false;

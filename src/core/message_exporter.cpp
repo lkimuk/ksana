@@ -22,6 +22,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1040,7 +1042,8 @@ void load_messages_from_table(const sqlite_database& sqlite,
   std::string_view table,
   std::string_view self_username,
   int limit,
-  Handler&& handler) {
+  Handler&& handler,
+  std::string_view row_ids = {}) {
   const auto columns = load_columns(sqlite, table);
   if (columns.empty()) {
     return;
@@ -1051,7 +1054,7 @@ void load_messages_from_table(const sqlite_database& sqlite,
                             ? quote_identifier(*table_columns.create_time) + " desc"
                             : "rowid desc";
   const auto sql = std::format(
-    "select {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} from {} order by {} limit {};",
+    "select {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} from {} {};",
     int_expr(table_columns.local_id),
     int_expr(table_columns.server_id),
     int_expr(table_columns.conversation_id),
@@ -1064,9 +1067,10 @@ void load_messages_from_table(const sqlite_database& sqlite,
     text_expr(table_columns.sender),
     hex_expr(table_columns.content),
     hex_expr(table_columns.bytes_extra),
+    row_ids.empty() ? "0" : "rowid",
     quote_identifier(table),
-    order_expr,
-    limit);
+    row_ids.empty() ? std::format("order by {} limit {}", order_expr, limit)
+                    : std::format("where rowid in ({})", row_ids));
 
   sqlite.for_each_row(sql, [&](const std::vector<std::string>& parts) {
     if (parts.size() < selected_message_row::column_count) {
@@ -1097,7 +1101,7 @@ void load_messages_from_table(const sqlite_database& sqlite,
     row.raw_content_hex = parts[selected_message_row::content_hex];
     row.content = decode_message_content(row.raw_content_hex);
     row.bytes_extra_hex = parts[selected_message_row::bytes_extra_hex];
-    handler(normalize_chat_message(row));
+    handler(normalize_chat_message(row), parse_or<std::int64_t>(parts.back(), 0));
   });
 }
 
@@ -1148,7 +1152,7 @@ public:
         table,
         options_.self_username,
         limit_per_table_,
-        [&](chat_message message) {
+        [&](chat_message message, std::int64_t) {
           if (options_.group_only && !message.is_group) {
             return;
           }
@@ -1174,6 +1178,190 @@ private:
 };
 
 } // namespace
+
+struct chat_history::index {
+  struct shard {
+    std::filesystem::path path;
+    std::map<std::int64_t, std::string> names;
+    std::map<std::string, std::string> conversations;
+  };
+  struct source {
+    std::size_t shard_id;
+    std::string table;
+  };
+  struct location {
+    std::int64_t time_ms;
+    std::int64_t row_id;
+    std::size_t source_id;
+  };
+
+  std::string self;
+  std::optional<contact_index> contacts;
+  std::optional<avatar_index> avatars;
+  std::vector<shard> shards;
+  std::vector<source> sources;
+  std::map<std::string, std::vector<location>> threads;
+
+  index(const std::vector<std::filesystem::path>& paths, const message_export_options& options)
+    : self(options.self_username) {
+    if (!options.contacts_db_path.empty()) {
+      contacts = contact_index::load(options.contacts_db_path);
+    }
+    if (!options.head_images_db_path.empty()) {
+      const auto dir = options.avatar_output_dir.empty()
+                         ? std::filesystem::path(options.head_images_db_path.string() + ".avatars")
+                         : options.avatar_output_dir;
+      avatars = avatar_index::load(options.head_images_db_path, dir);
+    }
+
+    // Only a positive server ID identifies an overlap between shards. Local IDs
+    // and timestamps can legitimately repeat, even within the same conversation.
+    std::map<std::string, std::unordered_map<std::int64_t, std::size_t>> seen;
+    std::set<std::filesystem::path> opened;
+    for (const auto& path : paths) {
+      if (!opened.insert(path).second) {
+        continue;
+      }
+      const sqlite_database sqlite(path);
+      const auto shard_id = shards.size();
+      auto& db = shards.emplace_back();
+      db.path = path;
+      db.names = load_name_map(sqlite);
+      db.conversations = build_table_conversation_map(db.names);
+      for (const auto& table : load_message_tables(sqlite)) {
+        const auto columns = detect_message_table_columns(load_columns(sqlite, table));
+        const auto fallback = resolve_table_conversation(db.conversations, table);
+        const auto source_id = sources.size();
+        sources.push_back({shard_id, table});
+        const auto sql = std::format("select rowid, {}, {}, {}, {} from {};",
+          int_expr(columns.create_time), int_expr(columns.server_id),
+          int_expr(columns.conversation_id), text_expr(columns.conversation), quote_identifier(table));
+        sqlite.for_each_row(sql, [&](const std::vector<std::string>& row) {
+          auto name = resolve_name(db.names, parse_or<std::int64_t>(row[3], 0), row[4]);
+          if (name.empty()) {
+            name = fallback;
+          }
+          if (name.empty() || (options.group_only && !is_chat_room_username(name))) {
+            return;
+          }
+          const auto server_id = parse_or<std::int64_t>(row[2], 0);
+          if (paths.size() > 1 && server_id > 0) {
+            const auto [it, inserted] = seen[name].try_emplace(server_id, shard_id);
+            if (!inserted && it->second != shard_id) {
+              return;
+            }
+          }
+          auto time = std::max<std::int64_t>(0, parse_or<std::int64_t>(row[1], 0));
+          if (time <= 100000000000LL) {
+            time *= 1000;
+          }
+          threads[name].push_back({time, parse_or<std::int64_t>(row[0], 0), source_id});
+        });
+      }
+    }
+    for (auto& [name, rows] : threads) {
+      std::sort(rows.begin(), rows.end(), [](const location& a, const location& b) {
+        return std::tie(a.time_ms, a.source_id, a.row_id) < std::tie(b.time_ms, b.source_id, b.row_id);
+      });
+    }
+  }
+
+  // Batch by table, restoring chronological positions independently of SQLite's IN order.
+  std::vector<exported_chat_message> read(std::span<const location> rows) const {
+    std::map<std::size_t, std::map<std::int64_t, std::size_t>> batches;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      batches[rows[i].source_id].emplace(rows[i].row_id, i);
+    }
+    std::vector<exported_chat_message> result(rows.size());
+    std::optional<sqlite_database> sqlite;
+    std::size_t current = shards.size();
+    std::size_t loaded = 0;
+    for (const auto& [source_id, positions] : batches) {
+      const auto& src = sources[source_id];
+      const auto& db = shards[src.shard_id];
+      if (current != src.shard_id) {
+        current = src.shard_id;
+        sqlite.emplace(db.path);
+      }
+      std::string ids;
+      for (const auto& [id, position] : positions) {
+        if (!ids.empty()) {
+          ids += ',';
+        }
+        ids += std::to_string(id);
+      }
+      load_messages_from_table(*sqlite, db.path, db.names, db.conversations, src.table, self, 0,
+        [&](chat_message message, std::int64_t row_id) {
+          const auto i = positions.at(row_id);
+          message.create_time = rows[i].time_ms / 1000;
+          result[i].enrichment = enrich_message(message, self,
+            contacts ? &*contacts : nullptr, avatars ? &*avatars : nullptr);
+          result[i].message = std::move(message);
+          ++loaded;
+        }, ids);
+    }
+    if (loaded != rows.size()) {
+      throw std::runtime_error("Message history changed; refresh messages");
+    }
+    return result;
+  }
+};
+
+chat_history::chat_history(const std::vector<std::filesystem::path>& paths,
+  const message_export_options& options) : index_(std::make_shared<index>(paths, options)) {}
+
+std::vector<chat_conversation_summary> chat_history::conversations() const {
+  std::vector<index::location> latest;
+  for (const auto& [name, rows] : index_->threads) {
+    latest.push_back(rows.back());
+  }
+  std::stable_sort(latest.begin(), latest.end(), [](const auto& a, const auto& b) {
+    return a.time_ms > b.time_ms;
+  });
+  std::vector<chat_conversation_summary> result;
+  for (auto& entry : index_->read(latest)) {
+    const auto count = index_->threads.at(entry.message.conversation).size();
+    result.push_back({std::move(entry), count});
+  }
+  return result;
+}
+
+std::vector<exported_chat_message> chat_history::page(
+  const std::string& conversation, std::size_t offset, std::size_t limit) const {
+  const auto it = index_->threads.find(conversation);
+  if (it == index_->threads.end() || offset >= it->second.size()) {
+    return {};
+  }
+  const auto end = it->second.size() - offset;
+  const auto count = std::min(end, limit);
+  auto entries = index_->read(std::span(it->second).subspan(end - count, count));
+  for (const auto& entry : entries) {
+    if (entry.message.conversation != conversation) {
+      throw std::runtime_error("Message history changed; refresh messages");
+    }
+  }
+  return entries;
+}
+
+std::vector<chat_daily_message_count> chat_history::daily_counts(
+  const std::string& conversation, std::int64_t from_time, std::int64_t to_time) const {
+  const auto it = index_->threads.find(conversation);
+  if (it == index_->threads.end()) {
+    return {};
+  }
+  std::map<std::int64_t, std::size_t> counts;
+  for (const auto& row : it->second) {
+    const auto seconds = row.time_ms / 1000;
+    if (seconds > 0 && seconds >= from_time && seconds < to_time) {
+      ++counts[local_epoch_day(seconds)];
+    }
+  }
+  std::vector<chat_daily_message_count> result;
+  for (const auto& [day, count] : counts) {
+    result.push_back({day, count});
+  }
+  return result;
+}
 
 void export_chat_messages(
   const message_export_options& options, const exported_chat_message_handler& handler) {

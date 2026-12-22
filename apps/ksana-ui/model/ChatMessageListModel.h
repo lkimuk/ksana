@@ -1,6 +1,8 @@
 #ifndef KSANA_UI_CHAT_MESSAGE_LIST_MODEL_H
 #define KSANA_UI_CHAT_MESSAGE_LIST_MODEL_H
 
+#include "service/ChatEmoticons.h"
+
 #include <QAbstractListModel>
 #include <QUrl>
 #include <QVector>
@@ -12,10 +14,13 @@ struct ChatMessageListEntry {
     QString sender;
     QString displayName;
     QString content;
+    QString quoteAuthor;
+    QString quoteText;
     QString sourceTable;
     QString createTime;
     QUrl conversationAvatarUrl;
     QUrl senderAvatarUrl;
+    ksana::ui::ChatSticker sticker;
     bool outgoing = false;
     bool group = false;
 };
@@ -36,6 +41,11 @@ public:
         OutgoingRole,
         GroupRole,
         SenderAvatarUrlRole,
+        StickerUrlRole,
+        StickerSizeRole,
+        StickerAnimatedRole,
+        QuoteAuthorRole,
+        QuoteTextRole,
     };
 
     explicit ChatMessageListModel(QObject* parent = nullptr);
@@ -45,6 +55,7 @@ public:
     [[nodiscard]] QHash<int, QByteArray> roleNames() const override;
 
     void setEntries(QVector<ChatMessageListEntry> entries);
+    void prependEntries(QVector<ChatMessageListEntry> entries);
     void clear();
 
     [[nodiscard]] const QVector<ChatMessageListEntry>& entries() const noexcept;

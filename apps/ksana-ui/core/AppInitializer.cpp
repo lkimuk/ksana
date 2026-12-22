@@ -58,7 +58,7 @@ void AppInitializer::initializeContext()
         [db = databaseController_, data = decryptionController_, messages = messageController_,
             moments = momentController_, images = imageRecoveryController_]() {
             const auto folder = db->accountSubdirectory();
-            messages->resetAccount(folder);
+            messages->resetAccount(folder, db->selectedAccountRoot());
             moments->resetAccount(folder);
             images->clear();
             images->setAttachRoot({});

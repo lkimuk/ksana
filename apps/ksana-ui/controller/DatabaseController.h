@@ -43,6 +43,7 @@ public:
     [[nodiscard]] QStringList accountIds() const;
     [[nodiscard]] QString selectedAccount() const { return selectedAccount_; }
     [[nodiscard]] QString accountSubdirectory() const;
+    [[nodiscard]] QString selectedAccountRoot() const;
     Q_INVOKABLE void selectAccount(const QString& accountId);
     [[nodiscard]] QVariantList accountSummaries() const;
     [[nodiscard]] QVariantList storageSummaries() const;

@@ -227,6 +227,12 @@ QString DatabaseController::rootKey() const
     return QString::fromLatin1(QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
 }
 
+QString DatabaseController::selectedAccountRoot() const
+{
+    const auto& entries = databaseModel_.entries();
+    return entries.isEmpty() ? QString{} : entries.first().accountRoot;
+}
+
 QString DatabaseController::accountSubdirectory() const
 {
     if (selectedAccount_.isEmpty()) {

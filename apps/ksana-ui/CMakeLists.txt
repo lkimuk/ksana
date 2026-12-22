@@ -49,6 +49,8 @@ set(KSANA_UI_SOURCES
     model/ImageRecoveryListModel.h
     model/MomentListModel.cpp
     model/MomentListModel.h
+    service/ChatEmoticons.cpp
+    service/ChatEmoticons.h
     service/UiPaths.cpp
     service/UiPaths.h
     service/WorkflowRoles.cpp

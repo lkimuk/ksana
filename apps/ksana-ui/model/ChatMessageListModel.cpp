@@ -23,6 +23,10 @@ QVariant ChatMessageListModel::data(const QModelIndex& index, int role) const
     case Qt::DisplayRole:
     case ContentRole:
         return entry.content;
+    case QuoteAuthorRole:
+        return entry.quoteAuthor;
+    case QuoteTextRole:
+        return entry.quoteText;
     case KindRole:
         return entry.kind;
     case ConversationRole:
@@ -33,6 +37,12 @@ QVariant ChatMessageListModel::data(const QModelIndex& index, int role) const
         return entry.sender;
     case SenderAvatarUrlRole:
         return entry.senderAvatarUrl;
+    case StickerUrlRole:
+        return entry.sticker.image.url;
+    case StickerSizeRole:
+        return entry.sticker.image.size;
+    case StickerAnimatedRole:
+        return entry.sticker.image.animated;
     case DisplayNameRole:
         return entry.displayName;
     case SourceTableRole:
@@ -57,11 +67,16 @@ QHash<int, QByteArray> ChatMessageListModel::roleNames() const
         {SenderRole, "sender"},
         {DisplayNameRole, "displayName"},
         {ContentRole, "content"},
+        {QuoteAuthorRole, "quoteAuthor"},
+        {QuoteTextRole, "quoteText"},
         {SourceTableRole, "sourceTable"},
         {CreateTimeRole, "createTime"},
         {OutgoingRole, "outgoing"},
         {GroupRole, "group"},
         {SenderAvatarUrlRole, "senderAvatarUrl"},
+        {StickerUrlRole, "stickerUrl"},
+        {StickerSizeRole, "stickerSize"},
+        {StickerAnimatedRole, "stickerAnimated"},
     };
 }
 
@@ -72,9 +87,23 @@ void ChatMessageListModel::setEntries(QVector<ChatMessageListEntry> entries)
     endResetModel();
 }
 
+void ChatMessageListModel::prependEntries(QVector<ChatMessageListEntry> entries)
+{
+    if (entries.isEmpty()) {
+        return;
+    }
+    beginInsertRows({}, 0, static_cast<int>(entries.size()) - 1);
+    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+        entries_.prepend(std::move(*it));
+    }
+    endInsertRows();
+}
+
 void ChatMessageListModel::clear()
 {
-    setEntries({});
+    if (!entries_.isEmpty()) {
+        setEntries({});
+    }
 }
 
 const QVector<ChatMessageListEntry>& ChatMessageListModel::entries() const noexcept

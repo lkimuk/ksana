@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -93,6 +94,27 @@ struct chat_frequency_options {
 struct chat_daily_message_count {
   std::int64_t day = 0;
   std::size_t count = 0;
+};
+
+struct chat_conversation_summary {
+  exported_chat_message latest;
+  std::size_t count;
+};
+
+// Snapshot of row locations, not message bodies. Paths must belong to one account.
+class chat_history {
+public:
+  chat_history(const std::vector<std::filesystem::path>& paths, const message_export_options& options);
+  [[nodiscard]] std::vector<chat_conversation_summary> conversations() const;
+  // Skip the newest 'offset' messages and return the preceding page oldest first.
+  [[nodiscard]] std::vector<exported_chat_message> page(
+    const std::string& conversation, std::size_t offset, std::size_t limit) const;
+  [[nodiscard]] std::vector<chat_daily_message_count> daily_counts(
+    const std::string& conversation, std::int64_t from_time, std::int64_t to_time) const;
+
+private:
+  struct index;
+  std::shared_ptr<const index> index_;
 };
 
 struct chat_room_member_export_options {

@@ -1,5 +1,6 @@
 #include "controller/MessageController.h"
 
+#include "service/ChatEmoticons.h"
 #include "service/UiPaths.h"
 
 #include <ksana/ksana.h>
@@ -7,18 +8,35 @@
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
+#include <QFileInfo>
+#include <QRegularExpression>
 #include <QtConcurrent>
 #include <QVariantMap>
+#include <QXmlStreamReader>
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+struct MessageHistory {
+    MessageHistory(const std::vector<std::filesystem::path>& paths,
+        const ksana::core::message_export_options& options, const MessageController::Request& request)
+        : archive(paths, options), emoticons(request.accountRoot, request.emoticonDbPath),
+          self(request.selfUsername) {}
+
+    ksana::core::chat_history archive;
+    ksana::ui::ChatEmoticons emoticons;
+    QString self;
+    // A page may still be finishing in the pool after switching conversations.
+    std::mutex stickerMutex;
+};
 
 namespace {
 
@@ -100,11 +118,70 @@ QString messageKindLabel(std::string_view kind)
     return QStringLiteral("[消息]");
 }
 
+QString quotedXmlSummary(const QString& source)
+{
+    QXmlStreamReader xml(source);
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isDTD()) {
+            break;
+        }
+        if (!xml.isStartElement()) {
+            continue;
+        }
+        const auto tag = xml.name();
+        if (tag == u"img") {
+            return messageKindLabel("image");
+        }
+        if (tag == u"voicemsg") {
+            return messageKindLabel("voice");
+        }
+        if (tag == u"videomsg") {
+            return messageKindLabel("video");
+        }
+        if (tag == u"emoji" || tag == u"emoticon") {
+            return messageKindLabel("emoticon");
+        }
+        if (tag == u"appmsg") {
+            // Only the direct title belongs to this reply, not an older nested reference.
+            while (xml.readNextStartElement()) {
+                if (xml.name() == u"title") {
+                    return xml.readElementText(QXmlStreamReader::SkipChildElements).trimmed();
+                }
+                xml.skipCurrentElement();
+            }
+            break;
+        }
+    }
+    return {};
+}
+
+QString quoteSummary(const ksana::core::chat_message_reference& reference)
+{
+    using namespace ksana::core;
+    const auto kind = classify_chat_message(reference.source_type, 0, {});
+    if (kind != chat_message_kind::text && kind != chat_message_kind::app && kind != chat_message_kind::unknown) {
+        return messageKindLabel(chat_message_kind_name(kind));
+    }
+
+    auto text = QString::fromStdString(reference.source_content).trimmed();
+    static const QRegularExpression markup(
+        QStringLiteral(R"(<(?:\?xml|!DOCTYPE|!\[CDATA\[|(?:msg|appmsg|refermsg|sysmsg|img|voicemsg|videomsg|emoji|emoticon)\b))"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (text.contains(markup)) {
+        text = quotedXmlSummary(text);
+    }
+    if (text.isEmpty() || text.contains(markup)) {
+        return QStringLiteral("[原消息不可用]");
+    }
+    return ksana::ui::renderInlineEmoji(text);
+}
+
 QString readableContent(const ksana::core::chat_message& message)
 {
     const auto kindName = ksana::core::chat_message_kind_name(message.kind);
     if (message.kind == ksana::core::chat_message_kind::text) {
-        return QString::fromStdString(message.content);
+        return ksana::ui::renderInlineEmoji(QString::fromStdString(message.content));
     }
     if (message.image) {
         return QStringLiteral("[图片]");
@@ -135,13 +212,6 @@ QString readableContent(const ksana::core::chat_message& message)
             QString::fromStdString(message.system->description),
         });
         return text.isEmpty() ? QStringLiteral("[系统消息]") : text;
-    }
-    if (message.reference) {
-        const QString source = firstNonEmpty({
-            QString::fromStdString(message.reference->source_content),
-            QString::fromStdString(message.reference->source_display_name),
-        });
-        return source.isEmpty() ? QStringLiteral("[引用]") : QStringLiteral("[引用] %1").arg(source);
     }
     if (message.app) {
         const QString title = firstNonEmpty({
@@ -176,16 +246,72 @@ QUrl localAvatarUrl(const std::optional<ksana::core::chat_avatar_profile>& avata
     return QUrl::fromLocalFile(ksana::ui::pathToQString(std::filesystem::absolute(avatar->path)));
 }
 
+ChatMessageListEntry makeEntry(MessageHistory& history, const ksana::core::exported_chat_message& exported)
+{
+    const auto& message = exported.message;
+    ChatMessageListEntry entry;
+    entry.kind = qs(ksana::core::chat_message_kind_name(message.kind));
+    entry.conversation = QString::fromStdString(message.conversation);
+    entry.sender = QString::fromStdString(message.sender);
+    entry.conversationTitle = firstNonEmpty({conversationTitle(exported), entry.conversation});
+    entry.displayName = firstNonEmpty({senderDisplayName(exported), entry.sender});
+    if (message.reference || (message.app && message.app->kind == ksana::core::chat_message_app_kind::reference)) {
+        const auto reference = message.reference.value_or(ksana::core::chat_message_reference{});
+        entry.kind = QStringLiteral("reference");
+        const auto reply = message.app ? QString::fromStdString(message.app->title) : QString{};
+        entry.content = reply.trimmed().isEmpty() ? QStringLiteral("[回复]") : ksana::ui::renderInlineEmoji(reply);
+        const auto username = QString::fromStdString(reference.source_username);
+        entry.quoteAuthor = firstNonEmpty({
+            QString::fromStdString(reference.source_display_name).simplified(),
+            !username.isEmpty() && username == history.self ? QStringLiteral("我") : QString{},
+            username == entry.conversation && !message.is_group ? entry.conversationTitle : QString{},
+            username,
+        });
+        entry.quoteText = quoteSummary(reference);
+    } else if (message.kind == ksana::core::chat_message_kind::emoticon) {
+        const std::lock_guard lock(history.stickerMutex);
+        entry.sticker = history.emoticons.resolve(QString::fromStdString(message.content));
+        entry.content = messageKindLabel("emoticon");
+        if (!entry.sticker.caption.isEmpty()) {
+            entry.content += ' ' + entry.sticker.caption;
+        } else if (!message.content.empty() && message.content.find('<') == std::string::npos) {
+            entry.content = QString::fromStdString(message.content);
+        }
+    } else {
+        entry.content = readableContent(message);
+    }
+    if (entry.content.isEmpty()) {
+        entry.content = entry.kind;
+    }
+    entry.sourceTable = QString::fromStdString(message.source_table);
+    entry.createTime = seconds_to_text(message.create_time);
+    entry.outgoing = message.is_outgoing;
+    entry.group = message.is_group;
+    entry.conversationAvatarUrl = localAvatarUrl(exported.enrichment.conversation_avatar);
+    entry.senderAvatarUrl = localAvatarUrl(exported.enrichment.sender_avatar);
+    if (!entry.group && !entry.outgoing && entry.senderAvatarUrl.isEmpty()) {
+        entry.senderAvatarUrl = entry.conversationAvatarUrl;
+    }
+    return entry;
+}
+
+QVector<ChatMessageListEntry> readPage(MessageHistory& history, const QString& id, int offset, int limit)
+{
+    QVector<ChatMessageListEntry> entries;
+    for (const auto& message : history.archive.page(id.toStdString(), offset, limit)) {
+        entries.push_back(makeEntry(history, message));
+    }
+    return entries;
+}
+
 MessageController::Result load_messages_worker(MessageController::Request request)
 {
     MessageController::Result result;
-    if (request.messageDbPath.trimmed().isEmpty()) {
+    if (request.paths.isEmpty()) {
         result.status = QStringLiteral("Choose a decrypted message sqlite first");
         return result;
     }
-
     ksana::core::message_export_options options;
-    options.message_db_path = ksana::ui::qStringToPath(request.messageDbPath);
     if (!request.contactsDbPath.trimmed().isEmpty()) {
         options.contacts_db_path = ksana::ui::qStringToPath(request.contactsDbPath);
     }
@@ -197,41 +323,37 @@ MessageController::Result load_messages_worker(MessageController::Request reques
     }
     options.self_username = request.selfUsername.toStdString();
     options.group_only = request.groupOnly;
-    options.limit_per_table = std::max(1, request.limitPerTable);
-
     try {
-        ksana::core::export_chat_messages(options, [&](ksana::core::exported_chat_message exported) {
-            const auto& message = exported.message;
-            ChatMessageListEntry entry;
-            entry.kind = qs(ksana::core::chat_message_kind_name(message.kind));
-            entry.conversation = QString::fromStdString(message.conversation);
-            entry.sender = QString::fromStdString(message.sender);
-            entry.conversationTitle = firstNonEmpty({conversationTitle(exported), entry.conversation});
-            entry.displayName = firstNonEmpty({senderDisplayName(exported), entry.sender});
-            entry.content = readableContent(message);
-            if (entry.content.isEmpty()) {
-                entry.content = entry.kind;
+        std::vector<std::filesystem::path> paths;
+        for (const auto& path : request.paths) {
+            paths.push_back(ksana::ui::qStringToPath(path));
+        }
+        result.history = std::make_shared<MessageHistory>(paths, options, request);
+        for (const auto& summary : result.history->archive.conversations()) {
+            auto entry = makeEntry(*result.history, summary.latest);
+            ChatConversationListEntry conversation;
+            conversation.id = entry.conversation;
+            conversation.title = entry.conversationTitle;
+            conversation.group = entry.group;
+            conversation.avatarUrl = entry.conversationAvatarUrl;
+            conversation.lastTime = entry.createTime;
+            conversation.messageCount = static_cast<int>(summary.count);
+            conversation.preview = entry.content;
+            if (entry.group && !entry.displayName.isEmpty() && !entry.outgoing) {
+                conversation.preview.prepend(entry.displayName + QStringLiteral(": "));
             }
-            entry.sourceTable = QString::fromStdString(message.source_table);
-            entry.createTime = seconds_to_text(message.create_time);
-            entry.outgoing = message.is_outgoing;
-            entry.group = message.is_group;
-            entry.conversationAvatarUrl = localAvatarUrl(exported.enrichment.conversation_avatar);
-            entry.senderAvatarUrl = localAvatarUrl(exported.enrichment.sender_avatar);
-            if (!entry.group && !entry.outgoing && entry.senderAvatarUrl.isEmpty()) {
-                entry.senderAvatarUrl = entry.conversationAvatarUrl;
-            }
-            if (entry.outgoing) {
-                ++result.outgoingCount;
-            }
-            result.entries.push_back(std::move(entry));
-        });
-        result.status = QStringLiteral("Loaded %1 message(s), %2 outgoing")
-                            .arg(result.entries.size())
-                            .arg(result.outgoingCount);
+            result.total += conversation.messageCount;
+            result.conversations.push_back(std::move(conversation));
+            result.previews.push_back(std::move(entry));
+        }
+        if (!result.conversations.isEmpty()) {
+            result.thread = readPage(*result.history, result.conversations.first().id, 0, request.limitPerTable);
+        }
+        result.status = QStringLiteral("Loaded %1 message(s)").arg(result.total);
     }
     catch (const std::exception& error) {
-        result.status = QStringLiteral("Message export failed: ") + QString::fromUtf8(error.what());
+        result = {};
+        result.status = QStringLiteral("Message history failed: ") + QString::fromUtf8(error.what());
     }
     return result;
 }
@@ -251,12 +373,9 @@ MessageController::HeatmapResult build_heatmap(MessageController::HeatmapRequest
     const qint64 epochJulianDay = QDate(1970, 1, 1).toJulianDay();
     std::vector<int> dayCounts(weeks * 7, 0);
     try {
-        ksana::core::chat_frequency_options options;
-        options.message_db_path = ksana::ui::qStringToPath(request.messageDbPath);
-        options.conversation = request.conversationId.toStdString();
-        options.from_time = start.startOfDay().toSecsSinceEpoch();
-        options.to_time = today.addDays(1).startOfDay().toSecsSinceEpoch();
-        for (const auto& item : ksana::core::summarize_chat_message_daily_counts(options)) {
+        const auto counts = request.history->archive.daily_counts(request.conversationId.toStdString(),
+            start.startOfDay().toSecsSinceEpoch(), today.addDays(1).startOfDay().toSecsSinceEpoch());
+        for (const auto& item : counts) {
             const QDate date = QDate::fromJulianDay(epochJulianDay + item.day);
             const int offset = static_cast<int>(start.daysTo(date));
             if (offset < 0 || offset >= weeks * 7 || date > today) {
@@ -349,6 +468,7 @@ MessageController::MessageController(QObject* parent)
 
 MessageController::~MessageController()
 {
+    cancelPage();
     cancelHeatmap();
     if (watcher_) {
         watcher_->cancel();
@@ -360,7 +480,7 @@ ChatMessageListModel* MessageController::messageModel() { return &messageModel_;
 ChatConversationListModel* MessageController::conversationModel() { return &conversationModel_; }
 ChatMessageListModel* MessageController::threadMessageModel() { return &threadMessageModel_; }
 bool MessageController::busy() const noexcept { return busy_; }
-QString MessageController::messageDbPath() const { return messageDbPath_; }
+QString MessageController::messageDbPath() const { return paths_.value(0); }
 QString MessageController::contactsDbPath() const { return contactsDbPath_; }
 QString MessageController::headImagesDbPath() const { return headImagesDbPath_; }
 QString MessageController::avatarOutputDir() const { return avatarOutputDir_; }
@@ -373,8 +493,7 @@ QString MessageController::selectedConversationId() const { return selectedConve
 QString MessageController::selectedConversationTitle() const { return selectedConversationTitle_; }
 QUrl MessageController::selectedConversationAvatarUrl() const
 {
-    const auto& thread = threadMessageModel_.entries();
-    return thread.isEmpty() ? QUrl{} : thread.first().conversationAvatarUrl;
+    return selectedAvatar_;
 }
 
 bool MessageController::selectedConversationGroup() const noexcept { return selectedConversationGroup_; }
@@ -394,12 +513,31 @@ int MessageController::heatmapLongestStreak() const noexcept { return heatmapLon
 
 void MessageController::setMessageDbPath(const QString& value)
 {
-    const auto normalized = QDir::fromNativeSeparators(value);
-    if (messageDbPath_ == normalized) {
-        return;
+    const QStringList paths = value.trimmed().isEmpty() ? QStringList{} : QStringList{QDir::fromNativeSeparators(value)};
+    if (paths_ != paths) {
+        paths_ = paths;
+        emit optionsChanged();
     }
-    messageDbPath_ = normalized;
-    emit optionsChanged();
+}
+
+void MessageController::useMessageArtifacts(const QStringList& paths)
+{
+    // Restrict discovery to this account's artifact list, never the output directory.
+    static const QRegularExpression normal(QStringLiteral(
+        R"(^(?:\d+_)?(?:message|msg)(?:_?\d+)?(?:\.db)?\.sqlite$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    QStringList matches;
+    for (const auto& path : paths) {
+        const auto normalized = QDir::fromNativeSeparators(path);
+        if (normal.match(QFileInfo(normalized).fileName()).hasMatch() && !matches.contains(normalized)) {
+            matches.append(normalized);
+        }
+    }
+    matches.sort(Qt::CaseInsensitive);
+    if (paths_ != matches) {
+        paths_ = std::move(matches);
+        emit optionsChanged();
+    }
 }
 
 void MessageController::setContactsDbPath(const QString& value)
@@ -460,17 +598,32 @@ void MessageController::setLimitPerTable(int value)
     emit optionsChanged();
 }
 
-void MessageController::loadMessages()
+void MessageController::filterConversations(const QString& query)
+{
+    const auto raw = query.trimmed();
+    const auto display = ksana::ui::renderInlineEmoji(raw);
+    if (raw == display) {
+        filteredConversations_.setFilterFixedString(raw);
+    } else {
+        filteredConversations_.setFilterRegularExpression(
+            QRegularExpression::escape(raw) + '|' + QRegularExpression::escape(display));
+    }
+}
+
+void MessageController::loadMessages(const QString& emoticonDbPath)
 {
     if (busy_) {
         return;
     }
+    clear();
     setBusy(true);
     setStatus(QStringLiteral("Loading messages"));
     Request request{
-        .messageDbPath = messageDbPath_,
+        .paths = paths_,
         .contactsDbPath = contactsDbPath_,
         .headImagesDbPath = headImagesDbPath_,
+        .emoticonDbPath = emoticonDbPath,
+        .accountRoot = accountRoot_,
         .avatarOutputDir = avatarOutputDir_.isEmpty() ? QString{} :
             ksana::ui::accountDirectory(avatarOutputDir_, QStringLiteral("avatars"), accountSubdirectory_),
         .selfUsername = selfUsername_,
@@ -489,16 +642,83 @@ void MessageController::loadMessages()
 
 void MessageController::selectConversation(const QString& conversationId)
 {
-    if (selectedConversationId_ == conversationId) {
+    if (!history_ || selectedConversationId_ == conversationId) {
         return;
     }
-    selectedConversationId_ = conversationId;
-    updateThreadMessages();
+    for (const auto& conversation : conversationModel_.entries()) {
+        if (conversation.id == conversationId) {
+            cancelPage();
+            threadMessageModel_.clear();
+            setSelection(conversation);
+            startPage(0);
+            return;
+        }
+    }
+}
+
+bool MessageController::hasOlderMessages() const
+{
+    const int loaded = threadMessageModel_.rowCount();
+    return loaded > 0 && loaded < selectedConversationMessageCount_;
+}
+
+void MessageController::loadOlderMessages()
+{
+    if (history_ && !pageWatcher_ && (hasOlderMessages() || !pageError_.isEmpty())) {
+        startPage(threadMessageModel_.rowCount());
+    }
+}
+
+void MessageController::cancelPage()
+{
+    if (pageWatcher_) {
+        pageWatcher_->disconnect(this);
+        pageWatcher_->cancel();
+        pageWatcher_->deleteLater();
+        pageWatcher_ = nullptr;
+    }
+    pageError_.clear();
+}
+
+void MessageController::startPage(int offset)
+{
+    pageError_.clear();
+    auto* watcher = new QFutureWatcher<Page>(this);
+    pageWatcher_ = watcher;
+    connect(watcher, &QFutureWatcher<Page>::finished, this, [this, watcher, offset]() {
+        if (pageWatcher_ != watcher) {
+            return;
+        }
+        auto page = watcher->result();
+        if (!page.error.isEmpty()) {
+            pageError_ = std::move(page.error);
+        } else if (offset == 0) {
+            threadMessageModel_.setEntries(std::move(page.entries));
+            emit threadReady();
+        } else {
+            emit prependingHistory(static_cast<int>(page.entries.size()));
+            threadMessageModel_.prependEntries(std::move(page.entries));
+            emit historyPrepended();
+        }
+        watcher->deleteLater();
+        pageWatcher_ = nullptr;
+        emit pagingChanged();
+    });
+    watcher->setFuture(QtConcurrent::run([history = history_, id = selectedConversationId_, offset, limit = limitPerTable_]() {
+        Page page;
+        try {
+            page.entries = readPage(*history, id, offset, limit);
+        } catch (const std::exception& error) {
+            page.error = QString::fromUtf8(error.what());
+        }
+        return page;
+    }));
+    emit pagingChanged();
 }
 
 void MessageController::openHeatmap(const QString& conversationId, const QString& title)
 {
-    if (conversationId.trimmed().isEmpty() || messageDbPath_.trimmed().isEmpty()) {
+    if (conversationId.trimmed().isEmpty() || !history_) {
         return;
     }
 
@@ -539,7 +759,7 @@ void MessageController::openHeatmap(const QString& conversationId, const QString
         emit heatmapChanged();
     });
     heatmapWatcher_->setFuture(QtConcurrent::run(build_heatmap, HeatmapRequest{
-        .messageDbPath = messageDbPath_,
+        .history = history_,
         .conversationId = conversationId,
     }));
 }
@@ -581,10 +801,11 @@ void MessageController::resetHeatmap()
     emit heatmapChanged();
 }
 
-void MessageController::resetAccount(const QString& subdirectory)
+void MessageController::resetAccount(const QString& subdirectory, const QString& accountRoot)
 {
     clear();
     accountSubdirectory_ = subdirectory;
+    accountRoot_ = accountRoot;
     setMessageDbPath({});
     setContactsDbPath({});
     setHeadImagesDbPath({});
@@ -594,9 +815,15 @@ void MessageController::resetAccount(const QString& subdirectory)
 void MessageController::clear()
 {
     resetHeatmap();
-    if (busy_) {
-        return;
+    cancelPage();
+    if (watcher_) {
+        watcher_->disconnect(this);
+        watcher_->cancel();
+        watcher_->deleteLater();
+        watcher_ = nullptr;
     }
+    history_.reset();
+    selectedAvatar_.clear();
     messageModel_.clear();
     conversationModel_.clear();
     threadMessageModel_.clear();
@@ -606,6 +833,8 @@ void MessageController::clear()
     selectedConversationGroup_ = false;
     selectedConversationMessageCount_ = 0;
     setStatus(QStringLiteral("Ready"));
+    setBusy(false);
+    emit pagingChanged();
     emit conversationChanged();
     emit summaryChanged();
 }
@@ -628,83 +857,29 @@ void MessageController::setStatus(QString status)
     emit statusChanged();
 }
 
-void MessageController::rebuildConversations()
+void MessageController::setSelection(const ChatConversationListEntry& conversation)
 {
-    QVector<ChatConversationListEntry> conversations;
-    for (const auto& message : messageModel_.entries()) {
-        if (message.conversation.isEmpty()) {
-            continue;
-        }
-
-        auto iter = std::find_if(conversations.begin(), conversations.end(), [&](const auto& item) {
-            return item.id == message.conversation;
-        });
-        if (iter == conversations.end()) {
-            ChatConversationListEntry conversation;
-            conversation.id = message.conversation;
-            conversation.title = firstNonEmpty({message.conversationTitle, message.conversation});
-            conversation.group = message.group;
-            conversation.avatarUrl = message.conversationAvatarUrl;
-            iter = conversations.insert(conversations.end(), std::move(conversation));
-        }
-
-        ++iter->messageCount;
-        if (iter->lastTime.isEmpty() || message.createTime > iter->lastTime) {
-            iter->lastTime = message.createTime;
-            iter->preview = message.content;
-            if (message.group && !message.displayName.isEmpty() && !message.outgoing) {
-                iter->preview = message.displayName + QStringLiteral(": ") + message.content;
-            }
-        }
-    }
-
-    std::sort(conversations.begin(), conversations.end(), [](const auto& left, const auto& right) {
-        return left.lastTime > right.lastTime;
-    });
-    conversationModel_.setEntries(std::move(conversations));
-
-    if (conversationModel_.rowCount() > 0) {
-        const auto index = conversationModel_.index(0, 0);
-        selectedConversationId_ =
-            conversationModel_.data(index, ChatConversationListModel::IdRole).toString();
-    }
-    else {
-        selectedConversationId_.clear();
-    }
-    updateThreadMessages();
-}
-
-void MessageController::updateThreadMessages()
-{
-    QVector<ChatMessageListEntry> thread;
-    selectedConversationTitle_.clear();
-    selectedConversationGroup_ = false;
-
-    for (const auto& message : messageModel_.entries()) {
-        if (message.conversation != selectedConversationId_) {
-            continue;
-        }
-        if (selectedConversationTitle_.isEmpty()) {
-            selectedConversationTitle_ = firstNonEmpty({message.conversationTitle, message.conversation});
-            selectedConversationGroup_ = message.group;
-        }
-        thread.push_back(message);
-    }
-
-    std::sort(thread.begin(), thread.end(), [](const auto& left, const auto& right) {
-        return left.createTime < right.createTime;
-    });
-    selectedConversationMessageCount_ = thread.size();
-    threadMessageModel_.setEntries(std::move(thread));
+    selectedConversationId_ = conversation.id;
+    selectedConversationTitle_ = conversation.title;
+    selectedConversationGroup_ = conversation.group;
+    selectedConversationMessageCount_ = conversation.messageCount;
+    selectedAvatar_ = conversation.avatarUrl;
     emit conversationChanged();
 }
 
 void MessageController::finish(Result result)
 {
-    setBusy(false);
-    exportedCount_ = result.entries.size();
-    messageModel_.setEntries(std::move(result.entries));
-    rebuildConversations();
+    history_ = std::move(result.history);
+    exportedCount_ = result.total;
+    messageModel_.setEntries(std::move(result.previews));
+    conversationModel_.setEntries(std::move(result.conversations));
+    if (conversationModel_.rowCount() > 0) {
+        setSelection(conversationModel_.entries().first());
+        threadMessageModel_.setEntries(std::move(result.thread));
+        emit threadReady();
+    }
     setStatus(std::move(result.status));
+    emit pagingChanged();
     emit summaryChanged();
+    setBusy(false);
 }

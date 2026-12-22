@@ -5,6 +5,7 @@
 #include "core/AppInitializer.h"
 
 #include <QBuffer>
+#include <QClipboard>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -81,12 +82,340 @@ private:
             QTest::qWait(150);
             QVERIFY(window->grabWindow().save(QDir(screenshots).filePath("messages-avatars.png")));
         }
+        checkTextSelection(window);
         messages->selectConversation("alice");
-        QCOMPARE(thread->rowCount(), 2);
+        QTRY_COMPARE(thread->rowCount(), 2);
         QCOMPARE(senderAvatar(0), alice);
         QCOMPARE(senderAvatar(1).fileName(), "self_image.png");
         QTRY_COMPARE(header->property("source").toUrl(), alice);
         QTRY_VERIFY(header->property("hasPhoto").toBool());
+    }
+
+    static QQuickItem* visibleItem(QQuickItem* item, const QString& name)
+    {
+        if (!item->isVisible()) {
+            return nullptr;
+        }
+        if (item->objectName() == name) {
+            return item;
+        }
+        for (auto* child : item->childItems()) {
+            if (auto* found = visibleItem(child, name)) {
+                return found;
+            }
+        }
+        return nullptr;
+    }
+
+    void checkStickers(MessageController* messages, QQuickWindow* window, const QString& account,
+        const QString& path)
+    {
+        const QString pngId(32, 'a'), gifId(32, 'b'), brokenId(32, 'c');
+        const QString folder = account + "/business/emoticon/Persist";
+        QVERIFY(QDir().mkpath(folder));
+        QImage png(80, 40, QImage::Format_RGB32);
+        png.fill(QColor("#53ad98"));
+        QVERIFY(png.save(folder + '/' + pngId, "PNG"));
+        const QString cache = account + "/cache/2026-12/Emoticon";
+        QVERIFY(QDir().mkpath(cache));
+        QFile gif(cache + '/' + gifId + ".gif");
+        QVERIFY(gif.open(QIODevice::WriteOnly));
+        QVERIFY(gif.write(QByteArray::fromBase64(
+            "R0lGODlhCAAIAIEAAEetlQAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAACAAI"
+            "AAAIDwABCBxIsKDBgwgTKkwYEAAh+QQBFAABACwAAAAACAAIAIH5lVsAAAAAAAAAAAAIDwABCBxIsKDBgwgTKkwYEAA7")) > 0);
+        gif.close();
+        QFile invalid(folder + '/' + brokenId);
+        QVERIFY(invalid.open(QIODevice::WriteOnly));
+        invalid.write("not an image");
+        invalid.close();
+
+        sqlite3* db = nullptr;
+        QCOMPARE(sqlite3_open(path.toUtf8().constData(), &db), SQLITE_OK);
+        const auto sql = QStringLiteral(
+            "CREATE TABLE kNonStoreEmoticonTable(md5 TEXT, caption TEXT, cdn_url TEXT);"
+            "INSERT INTO kNonStoreEmoticonTable VALUES('%3','Wave','https://example.invalid/wave');"
+            "CREATE TABLE Msg_0(strTalker TEXT, create_time INTEGER, local_type INTEGER, message_content TEXT);"
+            "INSERT INTO Msg_0 VALUES('alice',100,1,'Hi[Facepalm][捂脸][not-a-tag]'),"
+            "('alice',110,47,'<msg><emoji md5=\"%1\"/></msg>'),"
+            "('alice',120,47,'<msg><emoji androidmd5=\"%2\"/></msg>'),"
+            "('alice',130,47,'<msg><emoji md5=\"%3\"/></msg>'),"
+            "('alice',140,47,'<msg><emoji cdnurl=\"https://example.invalid/remote\"/></msg>'),"
+            "('bob',90,47,'<msg><emoticon md5=\"%2\"/></msg>'),"
+            "('carol',95,1,'Hi[Facepalm]');").arg(pngId.toUpper(), gifId, brokenId);
+        const int rc = sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+        QCOMPARE(rc, SQLITE_OK);
+        messages->setMessageDbPath(path);
+        messages->setHeadImagesDbPath({});
+        messages->loadMessages(path);
+        QTRY_VERIFY(!messages->busy());
+        auto* thread = messages->threadMessageModel();
+        QCOMPARE(thread->rowCount(), 5);
+        messages->filterConversations("[捂脸]");
+        QCOMPARE(messages->filteredConversations()->rowCount(), 1);
+        messages->filterConversations({});
+        QCOMPARE(thread->entries().at(0).content, QStringLiteral("Hi🤦🤦[not-a-tag]"));
+        QCOMPARE(thread->entries().at(1).sticker.image.size, QSize(80, 40));
+        QVERIFY(!thread->entries().at(1).sticker.image.animated);
+        QVERIFY(thread->entries().at(2).sticker.image.animated);
+        QCOMPARE(thread->entries().at(3).content, QStringLiteral("[表情] Wave"));
+        QVERIFY(thread->entries().at(3).sticker.image.url.isEmpty());
+        QCOMPARE(thread->entries().at(4).content, QStringLiteral("[表情]"));
+        QVERIFY(thread->entries().at(4).sticker.image.url.isEmpty());
+        QTRY_VERIFY(visibleItem(window->contentItem(), "staticStickerImage"));
+        QTRY_VERIFY(visibleItem(window->contentItem(), "stickerText"));
+        QCOMPARE(visibleItem(window->contentItem(), "stickerText")->property("text").toString(),
+            QStringLiteral("[表情] Wave"));
+        QTRY_VERIFY(visibleItem(window->contentItem(), "animatedStickerImage"));
+        auto* animated = visibleItem(window->contentItem(), "animatedStickerImage");
+        QTRY_VERIFY(animated->property("playing").toBool());
+        const int frame = animated->property("currentFrame").toInt();
+        QTRY_VERIFY(animated->property("currentFrame").toInt() != frame);
+        const auto screenshots = qEnvironmentVariable("KSANA_UI_TEST_SCREENSHOTS");
+        if (!screenshots.isEmpty()) {
+            QVERIFY(window->grabWindow().save(QDir(screenshots).filePath("messages-stickers.png")));
+        }
+        messages->selectConversation("bob");
+        QTRY_COMPARE(thread->rowCount(), 1);
+        QCOMPARE(thread->entries().first().sticker.image.url, QUrl::fromLocalFile(gif.fileName()));
+        const auto xml = QStringLiteral("<emoji md5=\"%1\"/>").arg(gifId);
+        ksana::ui::ChatEmoticons isolated({}, {});
+        QVERIFY(isolated.resolve(xml).image.url.isEmpty());
+        QVERIFY(isolated.resolve("<emoji md5=\"../bad\"/>").image.url.isEmpty());
+    }
+
+    void checkCopyMenu(QQuickWindow* window, const QPoint& point, const QString& label, const QString& expected)
+    {
+        QGuiApplication::clipboard()->clear();
+        QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, point);
+        QTRY_VERIFY(visibleItem(window->contentItem(), "copyMessageText"));
+        auto* item = visibleItem(window->contentItem(), "copyMessageText");
+        QCOMPARE(item->property("text").toString(), label);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+            item->mapToScene(item->boundingRect().center()).toPoint());
+        QTRY_COMPARE(QGuiApplication::clipboard()->text(), expected);
+        QTRY_VERIFY(!visibleItem(window->contentItem(), "copyMessageText"));
+    }
+
+    void checkTextSelection(QQuickWindow* window)
+    {
+        // Only the offscreen platform has an isolated clipboard.
+        if (QGuiApplication::platformName() != "offscreen") {
+            return;
+        }
+        QTRY_VERIFY(visibleItem(window->contentItem(), "messageBody"));
+        auto* body = visibleItem(window->contentItem(), "messageBody");
+        QCOMPARE(body->property("text").toString(), QStringLiteral("Hello team"));
+        QVERIFY(body->property("readOnly").toBool());
+        const auto point = [body](qreal x) {
+            return body->mapToScene(QPointF(x, body->height() / 2)).toPoint();
+        };
+        checkCopyMenu(window, point(-5), QStringLiteral("复制"), QStringLiteral("Hello team"));
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, point(1));
+        QTest::mouseMove(window, point(body->width() * 0.5));
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, point(body->width() * 0.5));
+        const auto selected = body->property("selectedText").toString();
+        QVERIFY(!selected.isEmpty() && selected.size() < 10);
+        QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
+        QCOMPARE(QGuiApplication::clipboard()->text(), selected);
+        checkCopyMenu(window, point(3), QStringLiteral("复制选中内容"), selected);
+        QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, point(body->width() * 0.8));
+        QTRY_COMPARE(body->property("selectedText").toString().trimmed(), QStringLiteral("team"));
+    }
+
+    void checkReplies(MessageController* messages, QQuickWindow* window, const QString& path)
+    {
+        sqlite3* db = nullptr;
+        QCOMPARE(sqlite3_open(path.toUtf8().constData(), &db), SQLITE_OK);
+        const auto sql = QStringLiteral(
+            "CREATE TABLE Msg_0(strTalker TEXT, create_time INTEGER, local_type INTEGER, isSend INTEGER, message_content TEXT);"
+            "INSERT INTO Msg_0 VALUES"
+            "('alice',100,49,0,'<msg><appmsg><title>那我们周六见[微笑]</title><type>57</type><refermsg>"
+            "<type>1</type><displayname>小林</displayname><content>周六上午一起去公园吧[Facepalm]。%1\n东门  集合</content>"
+            "</refermsg></appmsg></msg>'),"
+            "('alice',110,49,1,'<msg><appmsg><title>好，九点半到。</title><type>57</type><refermsg>"
+            "<type>49</type><displayname>阿宁</displayname><content>&lt;msg&gt;&lt;appmsg appid=&quot;&quot;&gt;"
+            "&lt;title&gt;那我们周六见[微笑]&lt;/title&gt;&lt;type&gt;57&lt;/type&gt;"
+            "&lt;refermsg&gt;&lt;content&gt;older message&lt;/content&gt;&lt;/refermsg&gt;&lt;/appmsg&gt;&lt;/msg&gt;"
+            "</content></refermsg></appmsg></msg>'),"
+            "('alice',120,49,0,'<msg><appmsg><title>这张拍得真好</title><type>57</type><refermsg>"
+            "<type>3</type><displayname>小林</displayname><content><![CDATA[<msg><img width=\"50\"/></msg>]]></content>"
+            "</refermsg></appmsg></msg>'),"
+            "('alice',130,49,1,'<msg><appmsg><title>听到了</title><type>57</type><refermsg>"
+            "<type>34</type><displayname>阿宁</displayname><content>voice</content></refermsg></appmsg></msg>'),"
+            "('bob',90,49,0,'<msg><appmsg><title>收到</title><type>57</type><refermsg>"
+            "<type>47</type><fromusr>me</fromusr><content><![CDATA[<emoji md5=\"abc\"/>]]></content></refermsg></appmsg></msg>'),"
+            "('bob',95,49,1,'<msg><appmsg><title>再发一次吧</title><type>57</type><refermsg>"
+            "<type>49</type><content>&lt;msg&gt;&lt;appmsg&gt;&lt;broken&gt;</content></refermsg></appmsg></msg>'),"
+            "('bob',98,49,0,'<msg><appmsg><title>正文保留[Facepalm]</title><type>57</type><refermsg/></appmsg></msg>');")
+            .arg(QStringLiteral("天气不错，带上相机和水，咱们在公园东门集合。").repeated(5));
+        const int rc = sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+        QCOMPARE(rc, SQLITE_OK);
+        messages->setMessageDbPath(path);
+        messages->setSelfUsername("me");
+        messages->loadMessages();
+        QTRY_VERIFY(!messages->busy());
+        auto* thread = messages->threadMessageModel();
+        QCOMPARE(thread->rowCount(), 4);
+        const auto& entries = thread->entries();
+        QCOMPARE(entries[0].content, QStringLiteral("那我们周六见🙂"));
+        QCOMPARE(entries[0].quoteAuthor, QStringLiteral("小林"));
+        QVERIFY(entries[0].quoteText.contains(QStringLiteral("公园吧🤦")));
+        QCOMPARE(entries[1].content, QStringLiteral("好，九点半到。"));
+        QCOMPARE(entries[1].quoteText, entries[0].content);
+        QCOMPARE(entries[2].quoteText, QStringLiteral("[图片]"));
+        QCOMPARE(entries[3].quoteText, QStringLiteral("[语音]"));
+        QCOMPARE(messages->conversationModel()->entries().first().preview, entries[3].content);
+        QTRY_VERIFY(visibleItem(window->contentItem(), "incomingQuote"));
+        QTRY_VERIFY(visibleItem(window->contentItem(), "outgoingQuote"));
+        auto* incoming = visibleItem(window->contentItem(), "incomingQuote");
+        auto* outgoing = visibleItem(window->contentItem(), "outgoingQuote");
+        QTRY_COMPARE(incoming->property("lineCount").toInt(), 2);
+        QVERIFY(incoming->property("truncated").toBool());
+        QCOMPARE(outgoing->property("text").toString(), QStringLiteral("阿宁：那我们周六见🙂"));
+        const auto screenshots = qEnvironmentVariable("KSANA_UI_TEST_SCREENSHOTS");
+        if (!screenshots.isEmpty()) {
+            QTest::qWait(150);
+            QVERIFY(window->grabWindow().save(QDir(screenshots).filePath("messages-replies.png")));
+        }
+        if (QGuiApplication::platformName() == "offscreen") {
+            const auto pos = incoming->mapToScene(QPointF(12, 6)).toPoint();
+            QVERIFY(entries[0].quoteText.endsWith(QStringLiteral("\n东门  集合")));
+            checkCopyMenu(window, pos, QStringLiteral("复制引用原文"), entries[0].quoteText);
+            auto* editor = visibleItem(window->contentItem(), "quoteEditor");
+            QVERIFY(editor);
+            QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, pos);
+            QTest::mouseMove(window, pos + QPoint(55, 0));
+            QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, pos + QPoint(55, 0));
+            const auto part = editor->property("selectedText").toString();
+            QVERIFY(!part.isEmpty() && part.size() < entries[0].quoteText.size());
+            QTest::keyClick(window, Qt::Key_C, Qt::ControlModifier);
+            QCOMPARE(QGuiApplication::clipboard()->text(), part);
+            checkCopyMenu(window, pos, QStringLiteral("复制选中内容"), part);
+            auto* body = visibleItem(window->contentItem(), "messageBody");
+            QVERIFY(body);
+            checkCopyMenu(window, body->mapToScene(body->boundingRect().center()).toPoint(),
+                QStringLiteral("复制"), entries[0].content);
+        }
+        messages->selectConversation("bob");
+        QTRY_COMPARE(thread->rowCount(), 3);
+        QCOMPARE(entries[0].quoteText, QStringLiteral("[表情]"));
+        QCOMPARE(entries[0].quoteAuthor, QStringLiteral("我"));
+        QCOMPARE(entries[1].quoteText, QStringLiteral("[原消息不可用]"));
+        QCOMPARE(entries[2].content, QStringLiteral("正文保留🤦"));
+        QCOMPARE(entries[2].quoteText, QStringLiteral("[原消息不可用]"));
+    }
+
+    void checkHistory(MessageController* messages, QQuickWindow* window, const QString& root)
+    {
+        const auto recent = root + "/014_message_0.db.sqlite";
+        const auto older = root + "/015_message_1.db.sqlite";
+        const auto noon = QDate::currentDate().addDays(-1).startOfDay().addSecs(43200).toSecsSinceEpoch();
+        for (const auto& path : {recent, older}) {
+            const bool old = path == older;
+            sqlite3* db = nullptr;
+            QCOMPARE(sqlite3_open(path.toUtf8().constData(), &db), SQLITE_OK);
+            QString sql = QStringLiteral(
+                "BEGIN; CREATE TABLE Name2Id(user_name TEXT);"
+                "CREATE TABLE Msg_0(talkerId INTEGER, server_id INTEGER, create_time INTEGER,"
+                "local_type INTEGER, isSend INTEGER, message_content TEXT);");
+            sql += old ? "INSERT INTO Name2Id VALUES('bob'),('alice');"
+                         "INSERT INTO Msg_0 VALUES(1,1,123,1,0,'older only');"
+                       : "INSERT INTO Name2Id VALUES('alice');";
+            // Different Name2Id maps, one overlapping server ID, and ties across page boundaries.
+            for (int i = old ? 1 : 126; i <= (old ? 126 : 235); ++i) {
+                const auto time = noon + (i - 1) / 25;
+                QString text = QString::number(i);
+                if (i >= 228) {
+                    const QStringList sample = {"周六有空吗？", "有啊，怎么了？", "一起去拍照吧", "去上次那个公园？",
+                        "对，听说湖边的梅花开了。", "那我带上相机", "九点在东门碰头可以吗？", "好，到时候见[微笑]"};
+                    text = sample.at(i - 228);
+                } else if (i % 7 == 0) {
+                    text += QStringLiteral("\n第二行");
+                }
+                sql += QStringLiteral("INSERT INTO Msg_0 VALUES(%1,%2,%3,1,%4,'%5');")
+                    .arg(old ? 2 : 1).arg(i % 3 == 0 && i != 126 ? 0 : i)
+                    .arg(old ? time * 1000 : time).arg(i % 2).arg(text);
+            }
+            sql += "COMMIT;";
+            const auto rc = sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
+            sqlite3_close(db);
+            QCOMPARE(rc, SQLITE_OK);
+        }
+        messages->useMessageArtifacts({older, recent, recent, root + "/biz_message_0.db.sqlite",
+            root + "/012_message_fts.db.sqlite", root + "/013_message_resource.db.sqlite"});
+        messages->loadMessages();
+        QTRY_VERIFY(!messages->busy());
+        QCOMPARE(messages->exportedCount(), 236);
+        QCOMPARE(messages->conversationCount(), 2);
+        QCOMPARE(messages->selectedConversationMessageCount(), 235);
+        QCOMPARE(messages->conversationModel()->entries().first().messageCount, 235);
+        auto* model = messages->threadMessageModel();
+        auto* view = window->findChild<QQuickItem*>("messageThread");
+        QVERIFY(view);
+        QTRY_VERIFY(view->property("atYEnd").toBool());
+        QCOMPARE(model->rowCount(), 100);
+        QCOMPARE(model->entries().first().content, "136");
+        QVERIFY(messages->hasOlderMessages());
+        const auto screenshots = qEnvironmentVariable("KSANA_UI_TEST_SCREENSHOTS");
+        if (!screenshots.isEmpty()) {
+            QTest::qWait(150);
+            QVERIFY(window->grabWindow().save(QDir(screenshots).filePath("messages-history.png")));
+        }
+        messages->openHeatmap("alice", "Alice");
+        QTRY_VERIFY(!messages->heatmapBusy());
+        QCOMPARE(messages->heatmapTotalCount(), 235);
+        QCOMPARE(messages->heatmapMaxCount(), 235);
+        messages->clearHeatmap();
+
+        QSignalSpy inserts(model, &QAbstractItemModel::rowsInserted);
+        QVERIFY(QMetaObject::invokeMethod(view, "positionViewAtBeginning"));
+        QVERIFY(QMetaObject::invokeMethod(view, "forceLayout"));
+        auto* first = visibleItem(view, "messageBody");
+        QVERIFY(first);
+        QCOMPARE(first->property("text").toString(), "136");
+        const auto y = first->mapToScene(QPointF()).y();
+        QTRY_COMPARE(model->rowCount(), 200);
+        QCOMPARE(model->entries().first().content, "36");
+        QTest::qWait(80);
+        QVERIFY(!view->property("atYEnd").toBool());
+        QVERIFY(!view->property("atYBeginning").toBool());
+        auto* content = view->property("contentItem").value<QQuickItem*>();
+        QVERIFY(content);
+        bool found = false;
+        for (auto* item : content->childItems()) {
+            auto* body = visibleItem(item, "messageBody");
+            if (body && body->property("text").toString() == "136") {
+                QVERIFY(qAbs(body->mapToScene(QPointF()).y() - y) < 2);
+                found = true;
+            }
+        }
+        QVERIFY(found);
+        QVERIFY(QMetaObject::invokeMethod(view, "positionViewAtBeginning"));
+        QTRY_COMPARE(model->rowCount(), 235);
+        QCOMPARE(messages->selectedConversationMessageCount(), 235);
+        for (int i = 1; i < 228; ++i) {
+            QCOMPARE(model->entries().at(i - 1).content.section('\n', 0, 0), QString::number(i));
+        }
+        QVERIFY(!messages->hasOlderMessages());
+        messages->loadOlderMessages();
+        QCOMPARE(inserts.size(), 2);
+        QVERIFY(!messages->pageLoading());
+        messages->selectConversation("bob");
+        messages->selectConversation("alice");
+        QTRY_COMPARE(model->rowCount(), 100);
+        messages->loadOlderMessages();
+        messages->selectConversation("bob");
+        QTRY_COMPARE(model->rowCount(), 1);
+        QCOMPARE(model->entries().first().content, "older only");
+        messages->selectConversation("alice");
+        messages->clear();
+        QTest::qWait(80);
+        QCOMPARE(model->rowCount(), 0);
+        QVERIFY(!messages->pageLoading());
+        messages->loadMessages();
+        QTRY_VERIFY(!messages->busy());
     }
 
 private slots:
@@ -269,6 +598,10 @@ private slots:
         QTRY_VERIFY(messages->heatmapConversationId().isEmpty());
         search->setProperty("text", "");
         checkLocalAvatars(messages, window, temp.filePath("avatar-test.sqlite"));
+        checkStickers(messages, window, source + '/' + first, temp.filePath("stickers.sqlite"));
+        checkReplies(messages, window, temp.filePath("replies.sqlite"));
+        checkHistory(messages, window, temp.path());
+        if (QTest::currentTestFailed()) return;
         messages->openHeatmap("alice", "Alice");
         QTRY_VERIFY(!messages->heatmapBusy());
         window->setProperty("activeView", "moments");

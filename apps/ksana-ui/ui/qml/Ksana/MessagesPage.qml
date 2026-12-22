@@ -48,7 +48,7 @@ Item {
         if (root.hasMessagePath) {
             if (root.messageController.status === "Ready") {
                 root.applySelfUsername()
-                root.messageController.loadMessages()
+                root.messageController.loadMessages(root.decryptionController?.artifactPathForRole("emoticon") ?? "")
             }
             return
         }
@@ -72,14 +72,13 @@ Item {
             return
         }
         root.applySelfUsername()
-        const messagePath = root.decryptionController.artifactPathForRole("message")
+        root.messageController.useMessageArtifacts(root.decryptionController.decryptedSqlitePaths())
         const contactsPath = root.decryptionController.artifactPathForRole("contacts")
         const headImagesPath = root.decryptionController.artifactPathForRole("head-images")
-        root.messageController.messageDbPath = messagePath
         root.messageController.contactsDbPath = contactsPath
         root.messageController.headImagesDbPath = headImagesPath
-        if (autoLoad && messagePath.length > 0 && !root.messageController.busy) {
-            root.messageController.loadMessages()
+        if (autoLoad && root.hasMessagePath && !root.messageController.busy) {
+            root.messageController.loadMessages(root.decryptionController.artifactPathForRole("emoticon"))
         }
     }
 
@@ -143,6 +142,65 @@ Item {
         if (level === 3)
             return Theme.heatmap3
         return Theme.heatmap4
+    }
+
+    component MessageText: TextEdit {
+        id: editor
+        readOnly: true
+        selectByMouse: true
+        selectByKeyboard: true
+        textFormat: TextEdit.PlainText
+        wrapMode: TextEdit.Wrap
+        font.family: Theme.family
+        font.pixelSize: 14
+        color: Theme.ink
+        selectionColor: Theme.button
+        selectedTextColor: "white"
+        persistentSelection: copyMenu.visible && copyMenu.owner === editor
+    }
+
+    component CopyArea: MouseArea {
+        required property TextEdit editor
+        property string fullText: editor.text
+        property bool isQuote: false
+        anchors.fill: parent
+        acceptedButtons: Qt.RightButton
+        onClicked: mouse => {
+            const selected = editor.selectionStart !== editor.selectionEnd
+            copyMenu.owner = editor
+            copyMenu.value = selected ? editor.getText(editor.selectionStart, editor.selectionEnd) : fullText
+            copyItem.text = selected ? "复制选中内容" : isQuote ? "复制引用原文" : "复制"
+            copyMenu.popup(root, mapToItem(root, mouse.x, mouse.y))
+        }
+    }
+
+    Menu {
+        id: copyMenu
+        property TextEdit owner
+        property string value
+        padding: 4
+        onClosed: {
+            owner = null
+            value = ""
+        }
+        background: Rectangle {
+            implicitWidth: 144
+            color: Theme.panel
+            border.color: Theme.line
+            radius: Theme.radius
+        }
+        MenuItem {
+            id: copyItem
+            objectName: "copyMessageText"
+            implicitHeight: 34
+            leftPadding: 10
+            contentItem: UiText { text: copyItem.text }
+            background: Rectangle {
+                color: copyItem.highlighted ? Theme.hover : "transparent"
+                radius: 4
+            }
+            onTriggered: applicationController.copyToClipboard(copyMenu.value)
+        }
     }
 
     Menu {
@@ -528,20 +586,81 @@ Item {
                     bottomMargin: 19
                     boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: ScrollBar {}
+                    objectName: "messageThread"
+                    currentIndex: -1
+                    // Do not leave pending offscreen delegates tied to the previous thread.
+                    cacheBuffer: 0
                     model: root.messageController.threadMessageModel
-                    onCountChanged: Qt.callLater(positionViewAtEnd)
+                    property bool positioned: false
+                    property int anchorIndex: -1
+                    property real anchorOffset: 0
+
+                    function checkHistory() {
+                        const controller = root.messageController
+                        if (positioned && root.active && controller.hasOlderMessages
+                                && !controller.pageLoading && !controller.pageError
+                                && contentY - originY + topMargin < 180)
+                            controller.loadOlderMessages()
+                    }
+                    function showLatest() {
+                        if (!count)
+                            return
+                        forceLayout()
+                        positionViewAtEnd()
+                        const last = itemAtIndex(count - 1)
+                        if (last)
+                            contentY = Math.max(originY - topMargin, last.y + last.height + bottomMargin - height)
+                        positioned = true
+                        checkHistory()
+                    }
+                    onContentYChanged: checkHistory()
+                    onHeightChanged: Qt.callLater(checkHistory)
                     Connections {
                         target: root.messageController
-                        function onConversationChanged() { Qt.callLater(thread.positionViewAtEnd) }
+                        function onConversationChanged() {
+                            copyMenu.close()
+                            thread.positioned = false
+                        }
+                        function onThreadReady() { Qt.callLater(thread.showLatest) }
+                        function onPrependingHistory(count) {
+                            // A delegate's y is exact even when ListView estimates contentHeight.
+                            thread.forceLayout()
+                            const y = thread.contentY + thread.topMargin
+                            let index = thread.indexAt(1, y)
+                            if (index < 0)
+                                index = thread.indexAt(1, y + thread.spacing + 1)
+                            const item = thread.itemAtIndex(index)
+                            thread.anchorIndex = item ? index + count : -1
+                            thread.anchorOffset = item ? item.y - thread.contentY : 0
+                        }
+                        function onHistoryPrepended() {
+                            if (thread.anchorIndex < 0)
+                                return
+                            thread.forceLayout()
+                            if (!thread.itemAtIndex(thread.anchorIndex))
+                                thread.positionViewAtIndex(thread.anchorIndex, ListView.Beginning)
+                            const item = thread.itemAtIndex(thread.anchorIndex)
+                            if (item && Math.abs(item.y - thread.contentY - thread.anchorOffset) > 0.5)
+                                thread.contentY = item.y - thread.anchorOffset
+                            thread.anchorIndex = -1
+                        }
+                    }
+                    Button {
+                        anchors.top: parent.top
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        visible: !!root.messageController.pageError
+                        text: "消息加载失败，点击重试"
+                        onClicked: root.messageController.loadOlderMessages()
                     }
                     delegate: Item {
                         id: entry
                         readonly property string senderName: model.outgoing ? "我"
                             : model.group ? (model.displayName || model.sender)
                             : model.conversationTitle
+                        readonly property bool isSticker: model.kind === "emoticon"
                         readonly property int inset: 22 + senderAvatar.size + 10
                         width: thread.width
-                        height: Math.max(senderAvatar.height, bubble.y + bubble.height)
+                        height: Math.max(senderAvatar.height, quote.visible ? quote.y + quote.height : bubble.y + bubble.height)
                         Avatar {
                             id: senderAvatar
                             x: model.outgoing ? entry.width - width - 22 : 22
@@ -561,21 +680,102 @@ Item {
                         }
                         Rectangle {
                             id: bubble
-                            width: Math.min(entry.width - entry.inset - 22, entry.width * 0.8, body.implicitWidth + 26)
-                            height: body.height + 18
+                            readonly property real maxWidth: Math.min(entry.width - entry.inset - 22, entry.width * 0.8)
+                            readonly property bool showSticker: sticker.active && !!sticker.item && !sticker.item.failed
+                            width: showSticker ? sticker.width : Math.min(maxWidth, body.implicitWidth + 26)
+                            height: showSticker ? sticker.height : body.height + 18
                             x: model.outgoing ? entry.width - width - entry.inset : entry.inset
                             y: metadata.height + 6
                             radius: 8
-                            color: model.outgoing ? Theme.selected : Theme.panel
-                            UiText {
+                            color: showSticker ? "transparent" : model.outgoing ? Theme.outgoingBubble : Theme.panel
+                            Loader {
+                                id: sticker
+                                active: entry.isSticker && model.stickerUrl.toString().length > 0
+                                visible: bubble.showSticker
+                                readonly property real scaleFactor: Math.min(156, bubble.maxWidth)
+                                    / Math.max(1, model.stickerSize.width, model.stickerSize.height)
+                                width: Math.max(1, Math.round(model.stickerSize.width * scaleFactor))
+                                height: Math.max(1, Math.round(model.stickerSize.height * scaleFactor))
+                                sourceComponent: model.stickerAnimated ? animatedSticker : staticSticker
+                                Component {
+                                    id: staticSticker
+                                    Image {
+                                        objectName: "staticStickerImage"
+                                        readonly property bool failed: status === Image.Error
+                                        source: model.stickerUrl
+                                        asynchronous: true
+                                        fillMode: Image.PreserveAspectFit
+                                        sourceSize: Qt.size(sticker.width * 2, sticker.height * 2)
+                                    }
+                                }
+                                Component {
+                                    id: animatedSticker
+                                    AnimatedImage {
+                                        objectName: "animatedStickerImage"
+                                        readonly property bool failed: status === Image.Error
+                                        source: model.stickerUrl
+                                        cache: false
+                                        asynchronous: true
+                                        playing: root.active && entry.y + entry.height > thread.contentY
+                                                 && entry.y < thread.contentY + thread.height
+                                        fillMode: Image.PreserveAspectFit
+                                        sourceSize: Qt.size(sticker.width * 2, sticker.height * 2)
+                                    }
+                                }
+                            }
+                            MessageText {
                                 id: body
+                                objectName: entry.isSticker ? "stickerText" : "messageBody"
+                                visible: !bubble.showSticker
+                                topPadding: 2
+                                bottomPadding: 2
                                 x: 13; y: 9
-                                width: parent.width - 26
+                                width: Math.max(1, parent.width - 26)
                                 text: model.content
-                                font.pixelSize: 14
+                            }
+                            CopyArea { editor: body; enabled: body.visible }
+                        }
+                        Item {
+                            id: quote
+                            visible: model.quoteText.length > 0
+                            x: model.outgoing ? bubble.x + bubble.width - width : bubble.x
+                            y: bubble.y + bubble.height + 6
+                            width: Math.min(bubble.maxWidth, quoteLabel.implicitWidth + 10)
+                            height: quoteLabel.height
+                            Rectangle {
+                                width: 2
+                                height: parent.height
+                                radius: 1
+                                color: Theme.edge
+                            }
+                            UiText {
+                                id: quoteLabel
+                                objectName: model.outgoing ? "outgoingQuote" : "incomingQuote"
+                                x: 10
+                                width: Math.max(1, parent.width - x)
+                                text: model.quoteAuthor ? model.quoteAuthor + "：" + model.quoteText : model.quoteText
+                                color: Theme.muted
+                                font.pixelSize: 12
                                 wrapMode: Text.Wrap
-                                lineHeight: 1.2
-                                elide: Text.ElideNone
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                                visible: quoteEditor.selectionStart === quoteEditor.selectionEnd
+                            }
+                            // TextEdit supports selection but not maximumLineCount or elision.
+                            MessageText {
+                                id: quoteEditor
+                                objectName: "quoteEditor"
+                                anchors.fill: quoteLabel
+                                text: quoteLabel.text
+                                font: quoteLabel.font
+                                color: quoteLabel.color
+                                clip: true
+                                opacity: quoteLabel.visible ? 0 : 1
+                            }
+                            CopyArea {
+                                editor: quoteEditor
+                                fullText: model.quoteText
+                                isQuote: true
                             }
                         }
                     }

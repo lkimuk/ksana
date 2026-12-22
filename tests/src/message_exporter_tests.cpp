@@ -460,6 +460,17 @@ void run_message_frequency_tests() {
             filtered_counts[1].count == 2,
     "filtered multi-day frequency mismatch");
 
+  const ksana::core::chat_history history({frequency_db, frequency_db}, {});
+  const auto page = history.page("alice", 0, 10);
+  require(page.size() == 7 && page.front().message.create_time == local_time(2026, 3, 1, 12) &&
+            page.back().message.create_time == local_time(2026, 3, 6, 12),
+    "history should merge hashed and mixed tables without counting repeated paths twice");
+  require(history.page("alice", 7, 10).empty() && history.page("unknown", 0, 1).empty(),
+    "missing or exhausted conversations must stop paging");
+  const auto daily = history.daily_counts("alice", named.from_time, named.to_time);
+  require(daily.size() == 2 && daily.front().count == 1 && daily.back().count == 2,
+    "history daily counts must respect the half-open date range");
+
   named.conversation = "bob";
   named.from_time = 0;
   named.to_time = 0;
