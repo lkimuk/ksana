@@ -27,6 +27,10 @@ set(KSANA_UI_SOURCES
     core/ApplicationController.h
     core/WindowChrome.cpp
     core/WindowChrome.h
+    service/ChatStatistics.cpp
+    service/ChatStatistics.h
+    service/ChatKeywords.cpp
+    service/ChatKeywords.h
     controller/DatabaseController.cpp
     controller/DatabaseController.h
     controller/DecryptionController.cpp
@@ -56,6 +60,12 @@ set(KSANA_UI_SOURCES
     service/WorkflowRoles.cpp
     service/WorkflowRoles.h
 )
+
+set(KSANA_ANALYSIS_LIBS)
+if(WIN32)
+    # Windows 10 includes ICU dictionary-based Chinese word segmentation.
+    list(APPEND KSANA_ANALYSIS_LIBS icu)
+endif()
 
 qt_add_executable(ksana-ui main.cpp ${KSANA_UI_SOURCES})
 
@@ -91,7 +101,7 @@ target_link_libraries(ksana-ui PRIVATE
     Qt6::Quick
     Qt6::Qml
     Qt6::QuickControls2
-    Qt6::Concurrent
+    Qt6::Concurrent ${KSANA_ANALYSIS_LIBS}
     ksana_qml_module
     ksana_qml_moduleplugin
 )
@@ -108,7 +118,7 @@ if(BUILD_TESTING)
             BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons" FILES ${KSANA_UI_ICONS})
         target_include_directories(account_switch_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
         target_link_libraries(account_switch_tests PRIVATE ksana Qt6::Test Qt6::Quick Qt6::QuickControls2
-            Qt6::Concurrent ksana_qml_module ksana_qml_moduleplugin)
+            Qt6::Concurrent ${KSANA_ANALYSIS_LIBS} ksana_qml_module ksana_qml_moduleplugin)
         target_compile_definitions(account_switch_tests PRIVATE KSANA_VERSION="${PROJECT_VERSION}")
         add_dependencies(account_switch_tests ksana-ui)
         if(WIN32)
