@@ -230,9 +230,8 @@ MessageController::HeatmapResult build_heatmap(MessageController::HeatmapRequest
     const QDate today = QDate::currentDate();
     const QDate weekMonday = today.addDays(1 - today.dayOfWeek());
     const QDate start = weekMonday.addDays(-(weeks - 1) * 7);
-    const QDate end = weekMonday.addDays(6);
     result.rangeText = QStringLiteral("%1 至 %2")
-        .arg(start.toString(QStringLiteral("yyyy-MM-dd")), end.toString(QStringLiteral("yyyy-MM-dd")));
+        .arg(start.toString(Qt::ISODate), today.toString(Qt::ISODate));
 
     const qint64 epochJulianDay = QDate(1970, 1, 1).toJulianDay();
     std::vector<int> dayCounts(weeks * 7, 0);
@@ -241,7 +240,7 @@ MessageController::HeatmapResult build_heatmap(MessageController::HeatmapRequest
         options.message_db_path = ksana::ui::qStringToPath(request.messageDbPath);
         options.conversation = request.conversationId.toStdString();
         options.from_time = start.startOfDay().toSecsSinceEpoch();
-        options.to_time = end.addDays(1).startOfDay().toSecsSinceEpoch();
+        options.to_time = today.addDays(1).startOfDay().toSecsSinceEpoch();
         for (const auto& item : ksana::core::summarize_chat_message_daily_counts(options)) {
             const QDate date = QDate::fromJulianDay(epochJulianDay + item.day);
             const int offset = static_cast<int>(start.daysTo(date));
@@ -297,7 +296,7 @@ MessageController::HeatmapResult build_heatmap(MessageController::HeatmapRequest
     }
 
     QVector<QPair<int, QString>> monthLabels;
-    for (QDate date = start; date <= end && date <= today; date = date.addDays(1)) {
+    for (QDate date = start; date <= today; date = date.addDays(1)) {
         if (date.day() != 1) {
             continue;
         }
