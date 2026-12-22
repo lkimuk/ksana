@@ -716,6 +716,19 @@ void MessageController::startPage(int offset)
     emit pagingChanged();
 }
 
+bool MessageController::openAnalysis(const QString& conversationId)
+{
+    if (!history_ || conversationId.isEmpty()) return false;
+    for (const auto& conversation : conversationModel_.entries()) {
+        if (conversation.id == conversationId && !conversation.group) {
+            analysis_.open(history_->archive, conversation.id, conversation.title,
+                conversation.avatarUrl, conversation.messageCount);
+            return true;
+        }
+    }
+    return false;
+}
+
 void MessageController::openHeatmap(const QString& conversationId, const QString& title)
 {
     if (conversationId.trimmed().isEmpty() || !history_) {
@@ -814,6 +827,7 @@ void MessageController::resetAccount(const QString& subdirectory, const QString&
 
 void MessageController::clear()
 {
+    analysis_.clear();
     resetHeatmap();
     cancelPage();
     if (watcher_) {

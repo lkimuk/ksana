@@ -27,6 +27,8 @@ set(KSANA_UI_SOURCES
     core/ApplicationController.h
     core/WindowChrome.cpp
     core/WindowChrome.h
+    controller/ChatAnalysis.cpp
+    controller/ChatAnalysis.h
     service/ChatStatistics.cpp
     service/ChatStatistics.h
     service/ChatKeywords.cpp
