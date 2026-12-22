@@ -65,6 +65,8 @@ private:
         QCOMPARE(team.fileName(), "team_image.png");
         QCOMPARE(alice.fileName(), "alice_image.png");
         QCOMPARE(messages->selectedConversationAvatarUrl(), team);
+        QVERIFY(!messages->openAnalysis("team@chatroom"));
+        QVERIFY(!messages->openAnalysis("missing"));
         auto* thread = messages->threadMessageModel();
         const auto senderAvatar = [thread](int row) {
             return thread->index(row, 0).data(ChatMessageListModel::SenderAvatarUrlRole).toUrl();
@@ -368,6 +370,16 @@ private:
         QCOMPARE(messages->heatmapTotalCount(), 235);
         QCOMPARE(messages->heatmapMaxCount(), 235);
         messages->clearHeatmap();
+        QVERIFY(messages->openAnalysis("alice"));
+        auto* report = messages->analysis();
+        QTRY_VERIFY(!report->busy());
+        QCOMPARE(report->stats().value("total").toInt(), 235);
+        QCOMPARE(report->stats().value("me").toInt(), 118);
+        QCOMPARE(report->stats().value("active").toInt(), 1);
+        QCOMPARE(report->stats().value("startMe").toInt(), 1);
+        QCOMPARE(report->stats().value("medianPeer").toDouble(), 0.0);
+        report->clear();
+        QCOMPARE(model->rowCount(), 100);
 
         QSignalSpy inserts(model, &QAbstractItemModel::rowsInserted);
         QVERIFY(QMetaObject::invokeMethod(view, "positionViewAtBeginning"));
@@ -418,7 +430,240 @@ private:
         QTRY_VERIFY(!messages->busy());
     }
 
+    void checkAnalysis(MessageController* messages, QQuickWindow* window, const QString& path)
+    {
+        sqlite3* db = nullptr;
+        QCOMPARE(sqlite3_open(path.toUtf8().constData(), &db), SQLITE_OK);
+        QString sql = "BEGIN;CREATE TABLE Msg_0(strTalker TEXT,createTime INTEGER,isSend INTEGER,type INTEGER,content TEXT);";
+        const auto today = QDate::currentDate();
+        int count = 0, wordCount = 0;
+        const QStringList phrases{"周末一起去公园散步[微笑]", "下班去喝咖啡", "公园的樱花开了", "记得带相机", "晚安🤦", "咖啡 咖啡", "公园见！", "小李去杭州了"};
+        for (int i = 0; i < 420; ++i) {
+            if ((i % 11) < 4 || (i > 125 && i < 156)) continue;
+            const auto date = today.addDays(i - 420);
+            const int length = 1 + ((i / 30 * 13 + 3) % 19) + i % 5;
+            const int hour = i % 3 ? 18 + i % 5 : (8 + i % 10);
+            for (int j = 0; j < length; ++j) {
+                const int kind = j % 9 == 3 ? 3 : j % 11 == 4 ? 47 : j == 5 ? 34 : 1;
+                const int mine = (i + j) % (i % 4 + 3) < 2;
+                const auto text = kind == 1 ? phrases[(i + j) % phrases.size()] : QString{};
+                if (text.contains("公园")) ++wordCount;
+                const qint64 at = QDateTime(date, QTime(hour, 0)).toSecsSinceEpoch() + j * (15 + i % 300);
+                sql += QStringLiteral("INSERT INTO Msg_0 VALUES('小林',%1,%2,%3,'%4');").arg(at).arg(mine).arg(kind).arg(text);
+                ++count;
+            }
+        }
+        sql += QStringLiteral("INSERT INTO Msg_0 VALUES('小林',%1,0,10000,'系统消息'),('小林',0,1,1,'无时间'),"
+            "('小林',%1,1,49,'<msg><appmsg><type>33</type><title>公园</title></appmsg></msg>'),"
+            "('小林',%1,0,21474836529,'');"
+            "CREATE TABLE Msg_1(strTalker TEXT,createTime INTEGER,type INTEGER,content TEXT);"
+            "INSERT INTO Msg_1 VALUES('unknown',%1-3600,1,'demo@example.com'),"
+            "('unknown',%1-3500,1,'@someone hello'),('unknown',%1-3400,1,'hello');COMMIT;")
+            .arg(today.startOfDay().toSecsSinceEpoch());
+        const int rc = sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+        QCOMPARE(rc, SQLITE_OK);
+        messages->setMessageDbPath(path);
+        messages->loadMessages();
+        QTRY_VERIFY(!messages->busy());
+        auto* report = messages->analysis();
+        auto* dialog = window->findChild<QObject*>("chatAnalysisDialog");
+        QVERIFY(dialog);
+        const auto click = [window](const QString& name, Qt::MouseButton which = Qt::LeftButton) {
+            QTRY_VERIFY(visibleItem(window->contentItem(), name));
+            auto* item = visibleItem(window->contentItem(), name);
+            QTest::mouseClick(window, which, Qt::NoModifier, item->mapToScene(item->boundingRect().center()).toPoint());
+        };
+        window->resize(1220, 780);
+        QTest::qWait(90);
+        click("chatConversation0", Qt::RightButton);
+        click("chatAnalysisAction");
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        QTRY_VERIFY(!report->busy());
+        QVERIFY(report->error().isEmpty());
+        const auto stats = report->stats();
+        QCOMPARE(stats.value("total").toInt(), count + 2);
+        QCOMPARE(stats.value("active").toInt(), 247);
+        QCOMPARE(stats.value("hours").toList().size(), 24);
+        QCOMPARE(stats.value("matrix").toList().size(), 168);
+        QCOMPARE(stats.value("types").toList().size(), 6);
+        QCOMPARE(stats.value("streak").toInt(), 7);
+        const auto shot = [window](const QString& name) {
+            const auto folder = qEnvironmentVariable("KSANA_UI_TEST_SCREENSHOTS");
+            QTest::qWait(180);
+            if (!folder.isEmpty()) QVERIFY(window->grabWindow().save(QDir(folder).filePath("personal-" + name + ".png")));
+        };
+        shot("overview");
+        auto* scroll = window->findChild<QQuickItem*>("analysisScroll");
+        QVERIFY(scroll);
+        // No event-loop turn between starting the job and switching away.
+        dialog->setProperty("tab", 3);
+        QVERIFY(report->keywordsBusy());
+        dialog->setProperty("tab", 0);
+        QVERIFY(scroll->isVisible());
+        report->showMoment(stats.value("events").toList().first().toMap().value("position").toInt());
+        QVERIFY(report->keywordsBusy() && report->detailsBusy());
+        QTRY_VERIFY(!report->busy());
+        QVERIFY(report->indexed() && !report->details().isEmpty());
+        report->clearDetails();
+        for (int tab = 1; tab <= 4; ++tab) {
+            click(QStringLiteral("analysisTab%1").arg(tab));
+            QTRY_COMPARE(dialog->property("tab").toInt(), tab);
+            QTRY_VERIFY(!report->busy());
+            shot(QString::number(tab));
+            if (tab == 3) {
+                QVERIFY(report->indexed());
+                QVERIFY(!report->emoji().isEmpty());
+                QVERIFY(!report->words().isEmpty());
+                QVERIFY(!report->phrases().isEmpty());
+                QCOMPARE(report->people().value(0).toMap().value("label").toString(), "小李");
+                QCOMPARE(report->places().value(0).toMap().value("label").toString(), "杭州");
+                for (int mode : {1, 2, 3, 4, 0}) {
+                    click(QStringLiteral("analysisChoice%1").arg(mode));
+                    QTest::qWait(30);
+                    if (mode == 4) {
+                        click("keyword0");
+                        QTRY_VERIFY(!report->busy() && !report->details().isEmpty());
+                        QVERIFY(report->details().first().toMap().value("text").toString().contains("杭州"));
+                        QVERIFY(QMetaObject::invokeMethod(dialog, "back"));
+                    }
+                }
+                report->showKeyword("word:公园");
+                QTRY_VERIFY(!report->busy());
+                QCOMPARE(report->matches(), wordCount);
+                QCOMPARE(report->details().size(), 50);
+                report->moreDetails();
+                QTRY_VERIFY(!report->busy());
+                QCOMPARE(report->details().size(), 100);
+                for (const auto& value : report->details()) QVERIFY(value.toMap().value("text").toString().contains("公园"));
+                report->clearDetails();
+                click("keyword0");
+                QTRY_VERIFY(!report->busy() && !report->details().isEmpty());
+                shot("matches");
+                auto* list = window->findChild<QQuickItem*>("analysisDetails");
+                QVERIFY(list && list->isVisible());
+                QTRY_COMPARE(list->property("count").toInt(), 50);
+                QVERIFY(QMetaObject::invokeMethod(list, "positionViewAtEnd"));
+                QTRY_VERIFY(list->property("contentY").toReal() > 100);
+                const auto offset = list->property("contentY").toReal();
+                QSignalSpy inserts(report->detailModel(), &QAbstractItemModel::rowsInserted);
+                QSignalSpy resets(report->detailModel(), &QAbstractItemModel::modelReset);
+                click("analysisMore");
+                QTRY_COMPARE(list->property("count").toInt(), 100);
+                QVERIFY(QMetaObject::invokeMethod(list, "forceLayout"));
+                QCOMPARE(inserts.size(), 1);
+                QCOMPARE(resets.size(), 0);
+                QVERIFY(qAbs(list->property("contentY").toReal() - offset) < 2);
+
+                // Only the test fixture is moved. The report must survive a failed page and retry.
+                const auto offline = path + ".offline";
+                QVERIFY(QFile::rename(path, offline));
+                report->moreDetails();
+                QTRY_VERIFY(!report->busy());
+                QVERIFY(!report->detailError().isEmpty() && report->error().isEmpty());
+                QCOMPARE(list->property("count").toInt(), 100);
+                QVERIFY(QFile::rename(offline, path));
+                report->moreDetails();
+                QTRY_COMPARE(list->property("count").toInt(), 150);
+                QVERIFY(report->detailError().isEmpty());
+                QVERIFY(QFile::rename(path, offline));
+                report->moreDetails();
+                QTRY_VERIFY(!report->detailError().isEmpty());
+                QVERIFY(QMetaObject::invokeMethod(dialog, "back"));
+                QVERIFY(report->detailError().isEmpty() && report->error().isEmpty());
+                QVERIFY(scroll->isVisible());
+                QCOMPARE(report->stats().value("total"), stats.value("total"));
+                QVERIFY(QFile::rename(offline, path));
+            }
+        }
+        click("milestone0");
+        QTRY_VERIFY(!report->busy() && report->matches());
+        QCOMPARE(report->details().first().toMap().value("focus").toBool(), true);
+        shot("moment");
+        QVERIFY(QMetaObject::invokeMethod(dialog, "back"));
+        window->resize(980, 620);
+        click("analysisTab1");
+        click("analysisChoice1");
+        QCOMPARE(dialog->property("period").toInt(), 1);
+        shot("compact");
+        QVERIFY(scroll && scroll->property("contentHeight").toReal() <= scroll->height() + 1);
+        click("analysisTab3");
+        report->setRange(-12);
+        report->setRange(-3);
+        QTRY_VERIFY(!report->busy());
+        QVERIFY(report->stats().value("total").toInt() < count);
+        QTRY_VERIFY(report->indexed() && !report->words().isEmpty());
+        report->setRange(1990);
+        QTRY_VERIFY(!report->busy());
+        QCOMPARE(report->stats().value("total").toInt(), 0);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(report->stats().isEmpty());
+        QVERIFY(messages->openAnalysis("unknown"));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(!report->busy());
+        const auto unknown = report->stats();
+        QCOMPARE(unknown.value("unknown").toInt(), 3);
+        QCOMPARE(unknown.value("total").toInt(), 3);
+        QCOMPARE(unknown.value("peer").toInt(), 0);
+        QCOMPARE(unknown.value("startPeer").toInt(), 0);
+        QCOMPARE(unknown.value("startUnknown").toInt(), 1);
+        QCOMPARE(unknown.value("types").toList().first().toMap().value("unknown").toInt(), 3);
+        shot("unknown");
+        click("analysisTab2");
+        QTRY_VERIFY(!scroll->isVisible());
+        click("analysisTab3");
+        QTRY_VERIFY(report->indexed());
+        QCOMPARE(report->people().size(), 1);
+        QCOMPARE(report->people().first().toMap().value("label").toString(), "someone");
+        QCOMPARE(report->words().first().toMap().value("unknown").toInt(), 2);
+        report->showKeyword("word:hello");
+        QTRY_COMPARE(report->details().size(), 2);
+        QCOMPARE(report->details().first().toMap().value("sender").toString(), "发送方未知");
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(report->stats().isEmpty());
+        QVERIFY(messages->openAnalysis("小林"));
+        messages->clear();
+        QTest::qWait(80);
+        QVERIFY(report->stats().isEmpty() && !report->busy() && report->words().isEmpty());
+        window->resize(980, 620);
+    }
+
 private slots:
+    void interactionBoundaries()
+    {
+        const QDate today(2026, 5, 20);
+        const auto at = today.addDays(-1).startOfDay().addSecs(3600).toMSecsSinceEpoch();
+        const ksana::ui::ActivityLog log{{at, 0, 0, false}, {at+30000, 1, 0, false}, {at+90000, 2, 0, true},
+            {at+90000+21600000, 3, 0, false}, {at+90000+43200001, 4, 0, true}, {at+86400000, 5, 0, true}};
+        const auto stats = ksana::ui::summarizeActivity(log, 0, today);
+        QCOMPARE(stats.value("total").toInt(), 6);
+        QCOMPARE(stats.value("startMe").toInt(), 2);
+        QCOMPARE(stats.value("startPeer").toInt(), 1);
+        QCOMPARE(stats.value("medianMe").toDouble(), 60.0);
+        QCOMPARE(stats.value("medianPeer").toDouble(), 21600.0);
+        QCOMPARE(stats.value("bins").toList().at(1).toMap().value("me").toInt(), 1);
+        QCOMPARE(stats.value("streak").toInt(), 2);
+    }
+
+    void millisecondAndUnknownBoundaries()
+    {
+        const QDate today(2026, 5, 20);
+        const auto t = today.startOfDay().addSecs(3600).toMSecsSinceEpoch();
+        const ksana::ui::ActivityLog log{{t+100, 0, 0, true}, {t+21600900, 1, 0, false},
+            {t+21660100, 2, 0, true}, {t+21661000, 3, 0, std::nullopt}, {t+21662000, 4, 0, false}};
+        const auto stats = ksana::ui::summarizeActivity(log, 0, today);
+        QCOMPARE(stats.value("total").toInt(), 5);
+        QCOMPARE(stats.value("unknown").toInt(), 1);
+        QCOMPARE(stats.value("me").toInt(), 2);
+        QCOMPARE(stats.value("peer").toInt(), 2);
+        QCOMPARE(stats.value("startMe").toInt(), 1);
+        QCOMPARE(stats.value("startPeer").toInt(), 1);
+        QCOMPARE(stats.value("replyPeer").toInt(), 0);
+        QCOMPARE(stats.value("replyMe").toInt(), 1);
+        QCOMPARE(stats.value("medianMe").toDouble(), 59.2);
+        QCOMPARE(stats.value("bins").toList().first().toMap().value("me").toInt(), 1);
+    }
+
     void switchAccounts()
     {
         QTemporaryDir temp;
@@ -600,6 +845,8 @@ private slots:
         checkLocalAvatars(messages, window, temp.filePath("avatar-test.sqlite"));
         checkStickers(messages, window, source + '/' + first, temp.filePath("stickers.sqlite"));
         checkReplies(messages, window, temp.filePath("replies.sqlite"));
+        checkAnalysis(messages, window, temp.filePath("analysis.sqlite"));
+        if (QTest::currentTestFailed()) return;
         checkHistory(messages, window, temp.path());
         if (QTest::currentTestFailed()) return;
         messages->openHeatmap("alice", "Alice");
