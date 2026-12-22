@@ -4,11 +4,13 @@
 #include "controller/MomentController.h"
 #include "core/AppInitializer.h"
 
+#include <QBuffer>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QImage>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -19,6 +21,73 @@
 
 class AccountSwitchTests : public QObject {
     Q_OBJECT
+
+private:
+    void checkLocalAvatars(MessageController* messages, QQuickWindow* window, const QString& path)
+    {
+        sqlite3* db = nullptr;
+        QCOMPARE(sqlite3_open(path.toUtf8().constData(), &db), SQLITE_OK);
+        const auto avatarRow = [](const QString& username, const QString& id, QColor color) {
+            QImage image(48, 48, QImage::Format_RGB32);
+            image.fill(color);
+            QBuffer buffer;
+            buffer.open(QIODevice::WriteOnly);
+            image.save(&buffer, "PNG");
+            return QStringLiteral("INSERT INTO head_image VALUES('%1','%2',x'%3',1);")
+                .arg(username, id, QString::fromLatin1(buffer.data().toHex()));
+        };
+        const auto sql = QStringLiteral(
+            "CREATE TABLE head_image(username TEXT, md5 TEXT, image_buffer BLOB, update_time INTEGER);"
+            "CREATE TABLE Msg_0(strTalker TEXT, strSender TEXT, createTime INTEGER, type INTEGER, content TEXT, isSend INTEGER);"
+            "INSERT INTO Msg_0 VALUES('alice','',100,1,'Hello',0),"
+            "('alice','',110,1,'Hi',1),"
+            "('team@chatroom','alice',200,1,'Hello team',0),"
+            "('team@chatroom','me',300,1,'Hi Alice',0),"
+            "('team@chatroom','bob',400,1,'No avatar',0);")
+            + avatarRow("alice", "alice_image", QColor("#ed9150"))
+            + avatarRow("team@chatroom", "team_image", QColor("#579ddd"))
+            + avatarRow("me", "self_image", QColor("#5cbba5"));
+        const int rc = sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+        QCOMPARE(rc, SQLITE_OK);
+
+        messages->setMessageDbPath(path);
+        messages->setHeadImagesDbPath(path);
+        messages->setSelfUsername("me");
+        messages->loadMessages();
+        QTRY_VERIFY(!messages->busy());
+        QCOMPARE(messages->conversationCount(), 2);
+        auto* list = messages->filteredConversations();
+        const auto team = list->index(0, 0).data(ChatConversationListModel::AvatarUrlRole).toUrl();
+        const auto alice = list->index(1, 0).data(ChatConversationListModel::AvatarUrlRole).toUrl();
+        QVERIFY(team.isLocalFile() && alice.isLocalFile());
+        QCOMPARE(team.fileName(), "team_image.png");
+        QCOMPARE(alice.fileName(), "alice_image.png");
+        QCOMPARE(messages->selectedConversationAvatarUrl(), team);
+        auto* thread = messages->threadMessageModel();
+        const auto senderAvatar = [thread](int row) {
+            return thread->index(row, 0).data(ChatMessageListModel::SenderAvatarUrlRole).toUrl();
+        };
+        QCOMPARE(thread->rowCount(), 3);
+        QCOMPARE(senderAvatar(0), alice);
+        QCOMPARE(senderAvatar(1).fileName(), "self_image.png");
+        QVERIFY(senderAvatar(2).isEmpty());
+        auto* header = window->findChild<QQuickItem*>("threadHeaderAvatar");
+        QVERIFY(header);
+        QTRY_VERIFY(header->property("hasPhoto").toBool());
+        QCOMPARE(header->property("source").toUrl(), team);
+        const auto screenshots = qEnvironmentVariable("KSANA_UI_TEST_SCREENSHOTS");
+        if (!screenshots.isEmpty()) {
+            QTest::qWait(150);
+            QVERIFY(window->grabWindow().save(QDir(screenshots).filePath("messages-avatars.png")));
+        }
+        messages->selectConversation("alice");
+        QCOMPARE(thread->rowCount(), 2);
+        QCOMPARE(senderAvatar(0), alice);
+        QCOMPARE(senderAvatar(1).fileName(), "self_image.png");
+        QTRY_COMPARE(header->property("source").toUrl(), alice);
+        QTRY_VERIFY(header->property("hasPhoto").toBool());
+    }
 
 private slots:
     void switchAccounts()
@@ -198,6 +267,8 @@ private slots:
         }
         QVERIFY(QMetaObject::invokeMethod(heatmapPopup, "close"));
         QTRY_VERIFY(messages->heatmapConversationId().isEmpty());
+        search->setProperty("text", "");
+        checkLocalAvatars(messages, window, temp.filePath("avatar-test.sqlite"));
         messages->openHeatmap("alice", "Alice");
         QTRY_VERIFY(!messages->heatmapBusy());
         window->setProperty("activeView", "moments");
@@ -216,6 +287,8 @@ private slots:
         QCOMPARE(messages->conversationCount(), 0);
         QVERIFY(search->property("text").toString().isEmpty());
         QVERIFY(messages->selectedConversationId().isEmpty());
+        QVERIFY(messages->selectedConversationAvatarUrl().isEmpty());
+        QVERIFY(messages->headImagesDbPath().isEmpty());
         QVERIFY(messages->messageDbPath().isEmpty());
         QVERIFY(messages->selfUsername().isEmpty());
         QVERIFY(moments->snsDbPath().isEmpty());
