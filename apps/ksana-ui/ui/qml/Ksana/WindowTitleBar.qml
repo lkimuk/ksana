@@ -33,7 +33,7 @@ Rectangle {
         anchors.bottomMargin: 1
         spacing: 0
         Image { source: "qrc:/icons/ksana.svg"; sourceSize: Qt.size(44, 44); Layout.preferredWidth: 22; Layout.preferredHeight: 22; mipmap: true }
-        UiText { text: "Ksana"; font.family: "Segoe UI"; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.leftMargin: 7 }
+        UiText { text: root.targetWindow.title; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.leftMargin: 7 }
         Rectangle { Layout.leftMargin: 15; Layout.rightMargin: 7; implicitWidth: 1; implicitHeight: 15; color: Theme.edge }
         IconButton { glyph: "panel"; hint: root.collapsed ? "展开侧栏" : "收起侧栏"; size: 16; onClicked: root.toggleSidebar() }
         Item { Layout.fillWidth: true }

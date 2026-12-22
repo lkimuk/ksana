@@ -19,7 +19,7 @@ ApplicationWindow {
            | Qt.WindowMinimizeButtonHint
            | Qt.WindowMaximizeButtonHint
            | Qt.WindowCloseButtonHint
-    title: "Ksana"
+    title: "刹那"
 
     property string activeView: "overview"
     color: K.Theme.page
