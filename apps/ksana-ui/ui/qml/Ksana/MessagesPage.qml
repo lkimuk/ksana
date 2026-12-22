@@ -467,7 +467,13 @@ Item {
                         }
                         contentItem: RowLayout {
                             spacing: 11
-                            Avatar { label: model.title.slice(0, 1); symbol: model.group ? "people" : ""; size: 38; color: conversation.selected ? Theme.panel : Theme.selected }
+                            Avatar {
+                                source: model.avatarUrl
+                                label: model.title.slice(0, 1)
+                                symbol: model.group ? "people" : ""
+                                size: 38
+                                color: conversation.selected ? Theme.panel : Theme.selected
+                            }
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 5
@@ -502,7 +508,12 @@ Item {
                     Layout.leftMargin: 20
                     Layout.rightMargin: 17
                     spacing: 10
-                    Glyph { name: root.messageController.selectedConversationGroup ? "people" : "person"; color: Theme.accent; size: 19 }
+                    Avatar {
+                        objectName: "threadHeaderAvatar"
+                        source: root.messageController.selectedConversationAvatarUrl
+                        symbol: root.messageController.selectedConversationGroup ? "people" : "person"
+                        size: 32
+                    }
                     UiText { text: root.messageController.selectedConversationTitle; font.weight: Font.DemiBold; font.pixelSize: 16; Layout.fillWidth: true }
                     UiText { text: root.messageController.selectedConversationMessageCount + " 条消息"; color: Theme.muted; font.pixelSize: 12 }
                 }
@@ -523,22 +534,37 @@ Item {
                         target: root.messageController
                         function onConversationChanged() { Qt.callLater(thread.positionViewAtEnd) }
                     }
-                    delegate: Column {
+                    delegate: Item {
                         id: entry
+                        readonly property string senderName: model.outgoing ? "我"
+                            : model.group ? (model.displayName || model.sender)
+                            : model.conversationTitle
+                        readonly property int inset: 22 + senderAvatar.size + 10
                         width: thread.width
-                        spacing: 6
+                        height: Math.max(senderAvatar.height, bubble.y + bubble.height)
+                        Avatar {
+                            id: senderAvatar
+                            x: model.outgoing ? entry.width - width - 22 : 22
+                            size: 34
+                            source: model.senderAvatarUrl
+                            label: entry.senderName.slice(0, 1)
+                            symbol: label ? "" : "person"
+                        }
                         UiText {
-                            x: 22
-                            width: parent.width - 44
+                            id: metadata
+                            x: model.outgoing ? 22 : entry.inset
+                            width: entry.width - entry.inset - 22
                             horizontalAlignment: model.outgoing ? Text.AlignRight : Text.AlignLeft
-                            text: (model.outgoing ? "我   " : model.group ? (model.displayName || model.sender) + "   " : "") + root.shortTime(model.createTime)
+                            text: ((model.outgoing || model.group) && entry.senderName ? entry.senderName + "   " : "") + root.shortTime(model.createTime)
                             font.pixelSize: 11
                             color: Theme.muted
                         }
                         Rectangle {
-                            width: Math.min(entry.width * 0.8, body.implicitWidth + 26)
+                            id: bubble
+                            width: Math.min(entry.width - entry.inset - 22, entry.width * 0.8, body.implicitWidth + 26)
                             height: body.height + 18
-                            x: model.outgoing ? entry.width - width - 22 : 22
+                            x: model.outgoing ? entry.width - width - entry.inset : entry.inset
+                            y: metadata.height + 6
                             radius: 8
                             color: model.outgoing ? Theme.selected : Theme.panel
                             UiText {
