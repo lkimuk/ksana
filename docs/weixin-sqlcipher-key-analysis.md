@@ -1441,8 +1441,12 @@ file=0x92f46d0 rva=0x92f52d0
 混淆    x'<key><salt>' XOR config_cipher_mask（逐字节循环）
 ```
 
-旧 4.1.10.53 的 `codec_context_key_search` 继续保留，作为老客户端的兼容回退。
-最终仍由 `validate_key(db, candidate)` 做 page 1 HMAC 验证，通过后才返回。
+旧 4.1.10.53 的 `codec_context_key_search` 继续保留，作为老客户端的兼容回退，
+但只在字面量扫描没有解出任何已验证 key 时才会运行。扫描范围也收窄为加载了
+`Weixin.dll` / `WeChatWin.dll` / `WeChat.dll` 的主进程，跳过 `WeChatAppEx.exe` 等
+渲染/小程序子进程；混淆字面量的前缀先按固定字节比较再解码，避免对整块内存逐字节做
+取模运算。优化后 Release 下全套 20 个数据库的扫描+解密约 2.5 秒。最终仍由
+`validate_key(db, candidate)` 做 page 1 HMAC 验证，通过后才返回。
 
 端到端验证命令（`--key-cache` 指向一个空缓存以强制走进程内存扫描）：
 

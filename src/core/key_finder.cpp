@@ -2,6 +2,8 @@
 
 #include <ksana/core/key_validator.h>
 
+#include "database.h"
+
 #include "../platform/process_memory.h"
 
 #include <algorithm>
@@ -34,14 +36,32 @@ constexpr std::array<std::byte, key_type::byte_size> config_cipher_mask {
   std::byte { 0x48 }, std::byte { 0x58 }, std::byte { 0x4c }, std::byte { 0x24 },
 };
 
+// Key material lives in the process that loads the WeChat/SQLCipher module.
+// Renderer and applet helpers (WeChatAppEx.exe) add gigabytes of irrelevant
+// memory to the scan, so keep only processes exposing the main module.
+std::vector<platform::process_info> find_key_processes() {
+  const auto processes = platform::find_processes_by_names({ "Weixin.exe", "WeChat.exe" });
+  std::vector<platform::process_info> main_processes;
+  for (const auto& process : processes) {
+    if (platform::process_has_module(process.process_id, "Weixin.dll") ||
+        platform::process_has_module(process.process_id, "WeChatWin.dll") ||
+        platform::process_has_module(process.process_id, "WeChat.dll")) {
+      main_processes.push_back(process);
+    }
+  }
+  if (!main_processes.empty()) {
+    return main_processes;
+  }
+  return processes;
+}
+
 class database_key_search {
 public:
   explicit database_key_search(const std::vector<salt_type>& salts) : wanted_salts_(salt_hexes(salts)) {}
 
   std::vector<key_candidate> scan_processes() const {
     std::vector<key_candidate> candidates;
-    const auto processes =
-      platform::find_processes_by_names({ "Weixin.exe", "WeChat.exe", "WeChatAppEx.exe" });
+    const auto processes = find_key_processes();
 
     for (const auto& process : processes) {
       for (const auto& region : platform::list_readable_memory_regions(process.process_id)) {
@@ -76,6 +96,11 @@ private:
     return value ^ config_cipher_mask[offset % config_cipher_mask.size()];
   }
 
+  // First two bytes of the obfuscated x'...' prefix; compared directly so the
+  // hot loop never applies the mask unless both bytes already match.
+  static constexpr std::byte masked_literal_x = std::byte { 'x' } ^ config_cipher_mask[0];
+  static constexpr std::byte masked_literal_quote = std::byte { '\'' } ^ config_cipher_mask[1];
+
   std::vector<key_candidate> scan_memory_buffer(const std::vector<std::byte>& data,
     std::uintptr_t base_address,
     std::uint32_t process_id) const {
@@ -85,8 +110,7 @@ private:
       bool masked = false;
       if (data[i] == std::byte { 'x' } && data[i + 1] == std::byte { '\'' }) {
         masked = false;
-      } else if (mask_byte(data[i], 0) == std::byte { 'x' } &&
-                 mask_byte(data[i + 1], 1) == std::byte { '\'' }) {
+      } else if (data[i] == masked_literal_x && data[i + 1] == masked_literal_quote) {
         masked = true;
       } else {
         continue;
@@ -216,14 +240,22 @@ key_type decode_masked_codec_key(const std::vector<std::byte>& data) {
 
 class codec_context_key_search {
 public:
-  explicit codec_context_key_search(std::vector<std::filesystem::path> db_paths)
-    : db_paths_(std::move(db_paths)) {}
+  explicit codec_context_key_search(const std::vector<std::filesystem::path>& db_paths) {
+    for (const auto& db_path : db_paths) {
+      try {
+        const auto page = read_page(db_path, 1);
+        targets_.push_back(database_page_target { page, extract_salt(page) });
+      } catch (const std::exception&) {
+        // Bad or partially copied databases should not abort a batch key search.
+      }
+    }
+  }
 
   std::vector<key_candidate> scan_processes() const {
     std::vector<key_candidate> verified;
     std::set<std::string> seen;
-    const auto processes =
-      platform::find_processes_by_names({ "Weixin.exe", "WeChat.exe", "WeChatAppEx.exe" });
+    std::set<std::string> seen_buffers;
+    const auto processes = find_key_processes();
 
     for (const auto& process : processes) {
       for (const auto& region : platform::list_readable_memory_regions(process.process_id)) {
@@ -232,20 +264,27 @@ public:
         if (data.size() < minimum_context_size) {
           continue;
         }
-        scan_region(process.process_id, region.base_address, data, verified, seen);
+        scan_region(
+          process.process_id, region.base_address, data, verified, seen, seen_buffers);
       }
     }
     return verified;
   }
 
 private:
+  struct database_page_target {
+    page_bytes page;
+    salt_type salt;
+  };
+
   static constexpr std::size_t minimum_context_size = 128;
 
   void scan_region(std::uint32_t process_id,
     std::uintptr_t base_address,
     const std::vector<std::byte>& data,
     std::vector<key_candidate>& verified,
-    std::set<std::string>& seen) const {
+    std::set<std::string>& seen,
+    std::set<std::string>& seen_buffers) const {
     for (std::size_t offset = 0; offset + minimum_context_size <= data.size(); offset += 8) {
       if (read_u32_le(data, offset + 16) != key_type::byte_size) {
         continue;
@@ -256,12 +295,14 @@ private:
         context_address,
         read_u64_le(data, offset + 104),
         verified,
-        seen);
+        seen,
+        seen_buffers);
       scan_context_holder(process_id,
         context_address,
         read_u64_le(data, offset + 112),
         verified,
-        seen);
+        seen,
+        seen_buffers);
     }
   }
 
@@ -269,7 +310,8 @@ private:
     std::uintptr_t context_address,
     std::uint64_t holder_address,
     std::vector<key_candidate>& verified,
-    std::set<std::string>& seen) const {
+    std::set<std::string>& seen,
+    std::set<std::string>& seen_buffers) const {
     if (!plausible_user_pointer(holder_address)) {
       return;
     }
@@ -285,19 +327,22 @@ private:
       context_address,
       static_cast<std::uintptr_t>(read_u64_le(holder, 8)),
       verified,
-      seen);
+      seen,
+      seen_buffers);
     scan_key_pointer(process_id,
       context_address,
       static_cast<std::uintptr_t>(read_u64_le(holder, 16)),
       verified,
-      seen);
+      seen,
+      seen_buffers);
   }
 
   void scan_key_pointer(std::uint32_t process_id,
     std::uintptr_t context_address,
     std::uintptr_t key_address,
     std::vector<key_candidate>& verified,
-    std::set<std::string>& seen) const {
+    std::set<std::string>& seen,
+    std::set<std::string>& seen_buffers) const {
     if (!plausible_user_pointer(key_address)) {
       return;
     }
@@ -308,7 +353,12 @@ private:
       return;
     }
 
-    add_if_verified(read_raw_key(key_bytes), process_id, key_address, verified, seen);
+    const auto raw_key = read_raw_key(key_bytes);
+    if (!seen_buffers.insert(raw_key.to_hex()).second) {
+      return;
+    }
+
+    add_if_verified(raw_key, process_id, key_address, verified, seen);
     add_if_verified(decode_masked_codec_key(key_bytes), process_id, key_address, verified, seen);
   }
 
@@ -317,21 +367,20 @@ private:
     std::uintptr_t address,
     std::vector<key_candidate>& verified,
     std::set<std::string>& seen) const {
-    for (const auto& db_path : db_paths_) {
+    for (const auto& target : targets_) {
       try {
-        if (!validate_key(db_path, key)) {
+        if (!verify_page_hmac(target.page, key, 1)) {
           continue;
         }
 
-        const auto salt = read_database_salt(db_path);
-        const auto identity = key.to_hex() + ":" + salt.to_hex();
+        const auto identity = key.to_hex() + ":" + target.salt.to_hex();
         if (!seen.insert(identity).second) {
           continue;
         }
 
         verified.push_back(key_candidate {
           key,
-          salt,
+          target.salt,
           process_id,
           address,
         });
@@ -341,7 +390,7 @@ private:
     }
   }
 
-  std::vector<std::filesystem::path> db_paths_;
+  std::vector<database_page_target> targets_;
 };
 
 } // namespace
@@ -372,29 +421,36 @@ std::vector<key_candidate> find_keys_for_databases(
   }
 
   auto candidates = find_keys_for_salts(salts);
-  auto codec_candidates = codec_context_key_search(db_paths).scan_processes();
-  candidates.insert(candidates.end(), codec_candidates.begin(), codec_candidates.end());
-
   std::vector<key_candidate> verified;
   std::set<std::string> seen_verified;
 
-  for (const auto& candidate : candidates) {
-    for (const auto& db_path : db_paths) {
-      try {
-        if (!validate_key(db_path, candidate)) {
-          continue;
+  const auto verify_candidates = [&](const std::vector<key_candidate>& list) {
+    for (const auto& candidate : list) {
+      for (const auto& db_path : db_paths) {
+        try {
+          if (!validate_key(db_path, candidate)) {
+            continue;
+          }
+          const auto salt = read_database_salt(db_path);
+          const auto identity = candidate.enc_key.to_hex() + ":" + salt.to_hex();
+          if (!seen_verified.insert(identity).second) {
+            continue;
+          }
+          verified.push_back(candidate);
+          break;
+        } catch (const std::exception&) {
+          // Keep validating the remaining databases in the same batch.
         }
-        const auto salt = read_database_salt(db_path);
-        const auto identity = candidate.enc_key.to_hex() + ":" + salt.to_hex();
-        if (!seen_verified.insert(identity).second) {
-          continue;
-        }
-        verified.push_back(candidate);
-        break;
-      } catch (const std::exception&) {
-        // Keep validating the remaining databases in the same batch.
       }
     }
+  };
+
+  verify_candidates(candidates);
+
+  // The legacy codec-context layout only matters when the modern plaintext or
+  // Config.Cipher literal scan produced no usable keys.
+  if (verified.empty()) {
+    verify_candidates(codec_context_key_search(db_paths).scan_processes());
   }
 
   return verified;

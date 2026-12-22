@@ -102,6 +102,25 @@ std::vector<process_info> find_processes_by_names(const std::vector<std::string>
   return result;
 }
 
+bool process_has_module(std::uint32_t process_id, const std::string& module_name) {
+  handle_guard snapshot(
+    CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, process_id));
+  if (snapshot.get() == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+
+  MODULEENTRY32W entry {};
+  entry.dwSize = sizeof(entry);
+  const std::string wanted = lower_ascii(module_name);
+  for (BOOL ok = Module32FirstW(snapshot.get(), &entry); ok;
+    ok = Module32NextW(snapshot.get(), &entry)) {
+    if (lower_ascii(narrow_ascii(entry.szModule)) == wanted) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::vector<memory_region> list_readable_memory_regions(std::uint32_t process_id) {
   handle_guard process(OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, process_id));
   if (process.get() == nullptr) {
@@ -161,6 +180,10 @@ namespace ksana::platform {
 
 std::vector<process_info> find_processes_by_names(const std::vector<std::string>&) {
   return {};
+}
+
+bool process_has_module(std::uint32_t, const std::string&) {
+  return false;
 }
 
 std::vector<memory_region> list_readable_memory_regions(std::uint32_t) {
