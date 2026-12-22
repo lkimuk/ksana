@@ -239,6 +239,24 @@ Item {
                 heatmapDialog.open()
             }
         }
+        MenuItem {
+            id: analysisMenuItem
+            objectName: "chatAnalysisAction"
+            text: "聊天分析"
+            implicitHeight: 34
+            leftPadding: 10
+            contentItem: UiText { text: analysisMenuItem.text }
+            background: Rectangle { radius: 4; color: analysisMenuItem.highlighted ? Theme.hover : "transparent" }
+            onTriggered: {
+                if (root.messageController.openAnalysis(conversationMenu.targetId))
+                    analysisDialog.open()
+            }
+        }
+    }
+
+    ChatAnalysisDialog {
+        id: analysisDialog
+        analysis: root.messageController.analysis
     }
 
     Popup {
@@ -500,6 +518,7 @@ Item {
                     model: root.messageController.filteredConversations
                     delegate: AbstractButton {
                         id: conversation
+                        objectName: "chatConversation" + index
                         readonly property bool selected: root.messageController.selectedConversationId === model.conversationId
                         width: conversations.width
                         height: 69

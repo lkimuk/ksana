@@ -31,6 +31,8 @@ QtObject {
     readonly property color success: dark ? "#82d3b0" : "#18734d"
     readonly property color warning: dark ? "#edbd78" : "#965906"
     readonly property color failure: dark ? "#fa9494" : "#ad303b"
+    readonly property color chartMe: dark ? "#529fe5" : "#1961a4"
+    readonly property color chartPeer: dark ? "#d18637" : "#a65806"
     readonly property color heatmap0: dark ? "#262c33" : "#ebedf0"
     readonly property color heatmap1: dark ? "#0e4429" : "#9be9a8"
     readonly property color heatmap2: dark ? "#006d32" : "#40c463"
