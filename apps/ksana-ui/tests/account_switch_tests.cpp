@@ -165,11 +165,16 @@ private slots:
         QCOMPARE(messages->heatmapMaxCount(), 1);
         QCOMPARE(messages->heatmapLongestStreak(), 1);
         QVERIFY(!messages->heatmapMonthLabels().isEmpty());
-        const auto today = QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
+        const auto today = QDate::currentDate();
+        const auto start = today.addDays(1 - today.dayOfWeek() - 52 * 7);
+        QCOMPARE(messages->heatmapRangeText(),
+            QStringLiteral("%1 至 %2").arg(start.toString(Qt::ISODate), today.toString(Qt::ISODate)));
         bool foundToday = false;
         for (const auto& value : messages->heatmapCells()) {
             const auto cell = value.toMap();
-            if (cell.value(QStringLiteral("date")).toString() == today) {
+            const auto date = QDate::fromString(cell.value(QStringLiteral("date")).toString(), Qt::ISODate);
+            QCOMPARE(cell.value(QStringLiteral("future")).toBool(), date > today);
+            if (date == today) {
                 QCOMPARE(cell.value(QStringLiteral("count")).toInt(), 1);
                 QVERIFY(cell.value(QStringLiteral("level")).toInt() > 0);
                 foundToday = true;
