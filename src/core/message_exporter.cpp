@@ -1101,14 +1101,18 @@ void load_messages_from_table(const sqlite_database& sqlite,
   });
 }
 
-chat_message_enrichment enrich_message(
-  const chat_message& message, const contact_index* contacts, const avatar_index* avatars) {
+chat_message_enrichment enrich_message(const chat_message& message,
+  std::string_view self_username,
+  const contact_index* contacts,
+  const avatar_index* avatars) {
   auto enrichment = contacts ? contacts->enrich(message) : chat_message_enrichment{};
   if (avatars) {
     if (const auto* value = avatars->avatar_by_username(message.conversation)) {
       enrichment.conversation_avatar = *value;
     }
-    if (const auto* value = avatars->avatar_by_username(message.sender)) {
+    const std::string_view sender =
+      message.is_outgoing && !self_username.empty() ? self_username : std::string_view(message.sender);
+    if (const auto* value = avatars->avatar_by_username(sender)) {
       enrichment.sender_avatar = *value;
     }
   }
@@ -1149,8 +1153,10 @@ public:
             return;
           }
           handler({message,
-            enrich_message(
-              message, contacts_ ? &*contacts_ : nullptr, avatars_ ? &*avatars_ : nullptr)});
+            enrich_message(message,
+              options_.self_username,
+              contacts_ ? &*contacts_ : nullptr,
+              avatars_ ? &*avatars_ : nullptr)});
         });
     }
   }
