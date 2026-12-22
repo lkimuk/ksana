@@ -27,6 +27,7 @@ class MessageController : public QObject {
     Q_PROPERTY(int conversationCount READ conversationCount NOTIFY summaryChanged)
     Q_PROPERTY(QString selectedConversationId READ selectedConversationId NOTIFY conversationChanged)
     Q_PROPERTY(QString selectedConversationTitle READ selectedConversationTitle NOTIFY conversationChanged)
+    Q_PROPERTY(QUrl selectedConversationAvatarUrl READ selectedConversationAvatarUrl NOTIFY conversationChanged)
     Q_PROPERTY(bool selectedConversationGroup READ selectedConversationGroup NOTIFY conversationChanged)
     Q_PROPERTY(int selectedConversationMessageCount READ selectedConversationMessageCount NOTIFY conversationChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
@@ -61,6 +62,7 @@ public:
     [[nodiscard]] int conversationCount() const noexcept;
     [[nodiscard]] QString selectedConversationId() const;
     [[nodiscard]] QString selectedConversationTitle() const;
+    [[nodiscard]] QUrl selectedConversationAvatarUrl() const;
     [[nodiscard]] bool selectedConversationGroup() const noexcept;
     [[nodiscard]] int selectedConversationMessageCount() const noexcept;
     [[nodiscard]] QString status() const;

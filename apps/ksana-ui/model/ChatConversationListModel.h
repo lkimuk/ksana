@@ -3,6 +3,7 @@
 
 #include <QAbstractListModel>
 #include <QString>
+#include <QUrl>
 #include <QVector>
 
 struct ChatConversationListEntry {
@@ -10,6 +11,7 @@ struct ChatConversationListEntry {
     QString title;
     QString preview;
     QString lastTime;
+    QUrl avatarUrl;
     int messageCount = 0;
     bool group = false;
 };
@@ -26,6 +28,7 @@ public:
         MessageCountRole,
         GroupRole,
         SearchRole,
+        AvatarUrlRole,
     };
 
     explicit ChatConversationListModel(QObject* parent = nullptr);

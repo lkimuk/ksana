@@ -12,7 +12,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -166,6 +168,14 @@ QString readableContent(const ksana::core::chat_message& message)
     return messageKindLabel(kindName);
 }
 
+QUrl localAvatarUrl(const std::optional<ksana::core::chat_avatar_profile>& avatar)
+{
+    if (!avatar || avatar->path.empty()) {
+        return {};
+    }
+    return QUrl::fromLocalFile(ksana::ui::pathToQString(std::filesystem::absolute(avatar->path)));
+}
+
 MessageController::Result load_messages_worker(MessageController::Request request)
 {
     MessageController::Result result;
@@ -206,6 +216,11 @@ MessageController::Result load_messages_worker(MessageController::Request reques
             entry.createTime = seconds_to_text(message.create_time);
             entry.outgoing = message.is_outgoing;
             entry.group = message.is_group;
+            entry.conversationAvatarUrl = localAvatarUrl(exported.enrichment.conversation_avatar);
+            entry.senderAvatarUrl = localAvatarUrl(exported.enrichment.sender_avatar);
+            if (!entry.group && !entry.outgoing && entry.senderAvatarUrl.isEmpty()) {
+                entry.senderAvatarUrl = entry.conversationAvatarUrl;
+            }
             if (entry.outgoing) {
                 ++result.outgoingCount;
             }
@@ -356,6 +371,12 @@ int MessageController::exportedCount() const noexcept { return exportedCount_; }
 int MessageController::conversationCount() const noexcept { return conversationModel_.rowCount(); }
 QString MessageController::selectedConversationId() const { return selectedConversationId_; }
 QString MessageController::selectedConversationTitle() const { return selectedConversationTitle_; }
+QUrl MessageController::selectedConversationAvatarUrl() const
+{
+    const auto& thread = threadMessageModel_.entries();
+    return thread.isEmpty() ? QUrl{} : thread.first().conversationAvatarUrl;
+}
+
 bool MessageController::selectedConversationGroup() const noexcept { return selectedConversationGroup_; }
 int MessageController::selectedConversationMessageCount() const noexcept { return selectedConversationMessageCount_; }
 QString MessageController::status() const { return status_; }
@@ -623,6 +644,7 @@ void MessageController::rebuildConversations()
             conversation.id = message.conversation;
             conversation.title = firstNonEmpty({message.conversationTitle, message.conversation});
             conversation.group = message.group;
+            conversation.avatarUrl = message.conversationAvatarUrl;
             iter = conversations.insert(conversations.end(), std::move(conversation));
         }
 

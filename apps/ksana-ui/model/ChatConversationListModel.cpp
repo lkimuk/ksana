@@ -33,6 +33,8 @@ QVariant ChatConversationListModel::data(const QModelIndex& index, int role) con
         return entry.messageCount;
     case GroupRole:
         return entry.group;
+    case AvatarUrlRole:
+        return entry.avatarUrl;
     case SearchRole:
         return entry.title + QLatin1Char('\n') + entry.preview;
     default:
@@ -49,6 +51,7 @@ QHash<int, QByteArray> ChatConversationListModel::roleNames() const
         {LastTimeRole, "lastTime"},
         {MessageCountRole, "messageCount"},
         {GroupRole, "group"},
+        {AvatarUrlRole, "avatarUrl"},
     };
 }
 

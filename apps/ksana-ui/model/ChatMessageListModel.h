@@ -2,6 +2,7 @@
 #define KSANA_UI_CHAT_MESSAGE_LIST_MODEL_H
 
 #include <QAbstractListModel>
+#include <QUrl>
 #include <QVector>
 
 struct ChatMessageListEntry {
@@ -13,6 +14,8 @@ struct ChatMessageListEntry {
     QString content;
     QString sourceTable;
     QString createTime;
+    QUrl conversationAvatarUrl;
+    QUrl senderAvatarUrl;
     bool outgoing = false;
     bool group = false;
 };
@@ -32,6 +35,7 @@ public:
         CreateTimeRole,
         OutgoingRole,
         GroupRole,
+        SenderAvatarUrlRole,
     };
 
     explicit ChatMessageListModel(QObject* parent = nullptr);

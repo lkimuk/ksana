@@ -31,6 +31,8 @@ QVariant ChatMessageListModel::data(const QModelIndex& index, int role) const
         return entry.conversationTitle;
     case SenderRole:
         return entry.sender;
+    case SenderAvatarUrlRole:
+        return entry.senderAvatarUrl;
     case DisplayNameRole:
         return entry.displayName;
     case SourceTableRole:
@@ -59,6 +61,7 @@ QHash<int, QByteArray> ChatMessageListModel::roleNames() const
         {CreateTimeRole, "createTime"},
         {OutgoingRole, "outgoing"},
         {GroupRole, "group"},
+        {SenderAvatarUrlRole, "senderAvatarUrl"},
     };
 }
 
