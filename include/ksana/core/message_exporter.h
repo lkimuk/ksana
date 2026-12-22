@@ -109,6 +109,14 @@ public:
   // Skip the newest 'offset' messages and return the preceding page oldest first.
   [[nodiscard]] std::vector<exported_chat_message> page(
     const std::string& conversation, std::size_t offset, std::size_t limit) const;
+  // Half-open millisecond range, with positions relative to the full conversation.
+  // Read only metadata and app subtypes unless text is requested. Return false to stop.
+  void visit_activity(const std::string& conversation, bool include_text,
+    const std::function<bool(std::size_t, const chat_message&)>& visitor,
+    std::int64_t from_ms = 0, std::optional<std::int64_t> until_ms = std::nullopt) const;
+  // Results preserve request order, including repeated positions.
+  [[nodiscard]] std::vector<exported_chat_message> messages_at(
+    const std::string& conversation, const std::vector<std::size_t>& positions) const;
   [[nodiscard]] std::vector<chat_daily_message_count> daily_counts(
     const std::string& conversation, std::int64_t from_time, std::int64_t to_time) const;
 

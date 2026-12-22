@@ -250,11 +250,81 @@ const ksana::core::exported_chat_message& find_message(
   return *iter;
 }
 
+void run_activity_snapshot_tests() {
+  const auto paths = make_paths();
+  constexpr std::int64_t start = 1700000000000LL;
+  {
+    sqlite_fixture db(paths.message_db);
+    db.exec("create table Msg_0(strTalker text, createTime integer, local_id integer, server_id integer,"
+            "local_type integer, subType integer, isSend integer, strSender text, content text);"
+            "insert into Msg_0 values"
+            "('alice',1699999999,1,91,1,0,NULL,'','before'),"
+            "('alice',1700000000000,2,92,21474836529,0,NULL,'alice',''),"
+            "('alice',1700000000100,3,93,21474836529,NULL,NULL,'me',''),"
+            "('alice',1700000000100,4,94,21474836529,6,0,'',''),"
+            "('alice',1700000001000,5,95,1,0,1,'','after');");
+  }
+  ksana::core::message_export_options options;
+  options.self_username = "me";
+  const ksana::core::chat_history archive({paths.message_db}, options);
+  const auto repeated = archive.messages_at("alice", {3, 0, 3, 2, 1});
+  require(repeated.size() == 5 && repeated[0].message.local_id == 4 && repeated[2].message.local_id == 4 &&
+          repeated[1].message.content == "before", "random access must preserve duplicate positions and order");
+  require(!repeated[1].message.direction_known && repeated[3].message.direction_known &&
+          repeated[3].message.is_outgoing && repeated[4].message.direction_known && !repeated[4].message.is_outgoing,
+    "direction must distinguish absent flags from identified senders");
+  // A corrupt row outside the requested range must not even be read.
+  {
+    sqlite_fixture db(paths.message_db);
+    db.exec("update Msg_0 set createTime = 1699999998, content = 'replacement' where local_id = 1;"
+            "update Msg_0 set server_id = 999 where local_id = 5;");
+  }
+  std::vector<std::size_t> visited;
+  archive.visit_activity("alice", true, [&](auto position, const auto& message) {
+    visited.push_back(position);
+    require(message.subtype == (position == 3 ? 6 : 5), "explicit or packed subtype mismatch");
+    require(message.create_time_ms == start + (position == 1 ? 0 : 100), "lost millisecond precision");
+    return true;
+  }, start, start + 1000);
+  require(visited == std::vector<std::size_t>{1, 2, 3}, "half-open time slice must retain absolute positions");
+  {
+    sqlite_fixture db(paths.message_db);
+    db.exec("update Msg_0 set local_id = 999 where local_id = 2;");
+  }
+  for (std::size_t position : {0, 1, 4}) {
+    bool rejected = false;
+    try {
+      (void)archive.messages_at("alice", {position});
+    } catch (const std::runtime_error&) {
+      rejected = true;
+    }
+    require(rejected, "must reject reused rowid after timestamp or identity changes");
+  }
+  std::filesystem::remove_all(paths.root);
+}
+
 void run_message_exporter_contract_tests() {
   const auto paths = make_paths();
   create_message_db(paths.message_db);
   create_contacts_db(paths.contacts_db);
   create_head_images_db(paths.head_images_db);
+
+  const ksana::core::chat_history archive({paths.message_db}, {});
+  std::size_t direct = 0;
+  archive.visit_activity("alice", false, [&](std::size_t position, const auto& row) {
+    require(position == 0 && row.content.empty() && row.raw_content_hex.empty(),
+      "basic activity must not read text bodies");
+    ++direct;
+    return true;
+  });
+  require(direct == 1, "activity must stay within the requested thread");
+  archive.visit_activity("alice", true, [&](std::size_t position, const auto& row) {
+    require(row.content == "direct chat" && archive.messages_at("alice", {position})[0].message.local_id == 11,
+      "keyword and context lookup must address the same row");
+    ++direct;
+    return false;
+  });
+  require(direct == 2, "keyword projection should return direct messages");
 
   const auto messages = export_group_messages(paths, -1);
   require(messages.size() == 6, "group_only should export only chatroom messages");
@@ -484,6 +554,7 @@ void run_message_frequency_tests() {
 
 int main() {
   try {
+    run_activity_snapshot_tests();
     run_message_exporter_contract_tests();
     run_message_frequency_tests();
   }

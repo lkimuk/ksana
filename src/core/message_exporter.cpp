@@ -1034,6 +1034,13 @@ private:
   std::map<std::string, chat_avatar_profile> avatar_by_username_;
 };
 
+std::int64_t history_time_ms(std::int64_t timestamp) {
+  if (timestamp <= 0) return 0;
+  return timestamp <= 100000000000LL ? timestamp * 1000 : timestamp;
+}
+
+enum class message_projection { full, activity, activity_with_text };
+
 template<typename Handler>
 void load_messages_from_table(const sqlite_database& sqlite,
   const std::filesystem::path& db_path,
@@ -1043,7 +1050,8 @@ void load_messages_from_table(const sqlite_database& sqlite,
   std::string_view self_username,
   int limit,
   Handler&& handler,
-  std::string_view row_ids = {}) {
+  std::string_view row_ids = {},
+  message_projection projection = message_projection::full) {
   const auto columns = load_columns(sqlite, table);
   if (columns.empty()) {
     return;
@@ -1053,20 +1061,33 @@ void load_messages_from_table(const sqlite_database& sqlite,
   const auto order_expr = table_columns.create_time
                             ? quote_identifier(*table_columns.create_time) + " desc"
                             : "rowid desc";
+  const bool full = projection == message_projection::full;
+  auto content = hex_expr(table_columns.content);
+  auto type = int_expr(table_columns.type);
+  auto subtype = int_expr(table_columns.subtype);
+  if (!row_ids.empty()) {
+    // A migration can leave a mix of explicit and packed subtypes in one table.
+    subtype = std::format("coalesce(nullif(cast({} as integer), 0), ({} >> 32))", subtype, type);
+    type = "(" + type + " & 4294967295)";
+  }
+  if (!full) {
+    const auto kinds = projection == message_projection::activity_with_text ? "1,49" : "49";
+    content = std::format("case when {} in ({}) then {} else '' end", type, kinds, content);
+  }
   const auto sql = std::format(
     "select {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} from {} {};",
     int_expr(table_columns.local_id),
     int_expr(table_columns.server_id),
     int_expr(table_columns.conversation_id),
     int_expr(table_columns.sender_id),
-    int_expr(table_columns.is_outgoing),
+    text_expr(table_columns.is_outgoing),
     int_expr(table_columns.create_time),
-    int_expr(table_columns.type),
-    int_expr(table_columns.subtype),
+    type,
+    subtype,
     text_expr(table_columns.conversation),
     text_expr(table_columns.sender),
-    hex_expr(table_columns.content),
-    hex_expr(table_columns.bytes_extra),
+    content,
+    full ? hex_expr(table_columns.bytes_extra) : "''",
     row_ids.empty() ? "0" : "rowid",
     quote_identifier(table),
     row_ids.empty() ? std::format("order by {} limit {}", order_expr, limit)
@@ -1085,7 +1106,8 @@ void load_messages_from_table(const sqlite_database& sqlite,
     row.conversation_id =
       parse_or<std::int64_t>(parts[selected_message_row::conversation_id], 0);
     row.sender_id = parse_or<std::int64_t>(parts[selected_message_row::sender_id], 0);
-    row.is_outgoing = parse_or<int>(parts[selected_message_row::is_outgoing], 0) != 0;
+    const auto& direction = parts[selected_message_row::is_outgoing];
+    row.is_outgoing = parse_or<int>(direction, 0) != 0;
     row.create_time = parse_or<std::int64_t>(parts[selected_message_row::create_time], 0);
     row.local_type = parse_or<int>(parts[selected_message_row::type], 0);
     row.subtype = parse_or<int>(parts[selected_message_row::subtype], 0);
@@ -1101,7 +1123,12 @@ void load_messages_from_table(const sqlite_database& sqlite,
     row.raw_content_hex = parts[selected_message_row::content_hex];
     row.content = decode_message_content(row.raw_content_hex);
     row.bytes_extra_hex = parts[selected_message_row::bytes_extra_hex];
-    handler(normalize_chat_message(row), parse_or<std::int64_t>(parts.back(), 0));
+    auto message = normalize_chat_message(row);
+    message.create_time_ms = history_time_ms(row.create_time);
+    message.direction_known = direction == "0" || direction == "1" ||
+      (!self_username.empty() && row.sender == self_username) ||
+      (!message.is_group && !row.sender.empty() && row.sender == row.conversation);
+    handler(std::move(message), parse_or<std::int64_t>(parts.back(), 0));
   });
 }
 
@@ -1193,6 +1220,8 @@ struct chat_history::index {
     std::int64_t time_ms;
     std::int64_t row_id;
     std::size_t source_id;
+    std::int64_t server_id;
+    std::int64_t local_id;
   };
 
   std::string self;
@@ -1233,9 +1262,9 @@ struct chat_history::index {
         const auto fallback = resolve_table_conversation(db.conversations, table);
         const auto source_id = sources.size();
         sources.push_back({shard_id, table});
-        const auto sql = std::format("select rowid, {}, {}, {}, {} from {};",
-          int_expr(columns.create_time), int_expr(columns.server_id),
-          int_expr(columns.conversation_id), text_expr(columns.conversation), quote_identifier(table));
+        const auto sql = std::format("select rowid, {}, {}, {}, {}, {} from {};",
+          int_expr(columns.create_time), int_expr(columns.server_id), int_expr(columns.conversation_id),
+          text_expr(columns.conversation), int_expr(columns.local_id), quote_identifier(table));
         sqlite.for_each_row(sql, [&](const std::vector<std::string>& row) {
           auto name = resolve_name(db.names, parse_or<std::int64_t>(row[3], 0), row[4]);
           if (name.empty()) {
@@ -1251,11 +1280,9 @@ struct chat_history::index {
               return;
             }
           }
-          auto time = std::max<std::int64_t>(0, parse_or<std::int64_t>(row[1], 0));
-          if (time <= 100000000000LL) {
-            time *= 1000;
-          }
-          threads[name].push_back({time, parse_or<std::int64_t>(row[0], 0), source_id});
+          const auto time = history_time_ms(parse_or<std::int64_t>(row[1], 0));
+          threads[name].push_back({time, parse_or<std::int64_t>(row[0], 0), source_id,
+            server_id, parse_or<std::int64_t>(row[5], 0)});
         });
       }
     }
@@ -1267,10 +1294,13 @@ struct chat_history::index {
   }
 
   // Batch by table, restoring chronological positions independently of SQLite's IN order.
-  std::vector<exported_chat_message> read(std::span<const location> rows) const {
+  std::vector<exported_chat_message> read(std::span<const location> rows,
+    message_projection projection = message_projection::full) const {
     std::map<std::size_t, std::map<std::int64_t, std::size_t>> batches;
+    std::vector<std::pair<std::size_t, std::size_t>> repeats;
     for (std::size_t i = 0; i < rows.size(); ++i) {
-      batches[rows[i].source_id].emplace(rows[i].row_id, i);
+      const auto [it, inserted] = batches[rows[i].source_id].emplace(rows[i].row_id, i);
+      if (!inserted) repeats.emplace_back(i, it->second);
     }
     std::vector<exported_chat_message> result(rows.size());
     std::optional<sqlite_database> sqlite;
@@ -1293,16 +1323,25 @@ struct chat_history::index {
       load_messages_from_table(*sqlite, db.path, db.names, db.conversations, src.table, self, 0,
         [&](chat_message message, std::int64_t row_id) {
           const auto i = positions.at(row_id);
-          message.create_time = rows[i].time_ms / 1000;
-          result[i].enrichment = enrich_message(message, self,
-            contacts ? &*contacts : nullptr, avatars ? &*avatars : nullptr);
+          // Never attach an old snapshot timestamp to a replacement row.
+          const auto& expected = rows[i];
+          if (message.create_time_ms != expected.time_ms || message.server_id != expected.server_id ||
+              message.local_id != expected.local_id) {
+            throw std::runtime_error("Message history changed; refresh messages");
+          }
+          message.create_time = message.create_time_ms / 1000;
+          if (projection == message_projection::full) {
+            result[i].enrichment = enrich_message(message, self,
+              contacts ? &*contacts : nullptr, avatars ? &*avatars : nullptr);
+          }
           result[i].message = std::move(message);
           ++loaded;
-        }, ids);
+        }, ids, projection);
     }
-    if (loaded != rows.size()) {
+    if (loaded + repeats.size() != rows.size()) {
       throw std::runtime_error("Message history changed; refresh messages");
     }
+    for (const auto& [target, original] : repeats) result[target] = result[original];
     return result;
   }
 };
@@ -1335,6 +1374,51 @@ std::vector<exported_chat_message> chat_history::page(
   const auto end = it->second.size() - offset;
   const auto count = std::min(end, limit);
   auto entries = index_->read(std::span(it->second).subspan(end - count, count));
+  for (const auto& entry : entries) {
+    if (entry.message.conversation != conversation) {
+      throw std::runtime_error("Message history changed; refresh messages");
+    }
+  }
+  return entries;
+}
+
+void chat_history::visit_activity(const std::string& conversation, bool include_text,
+  const std::function<bool(std::size_t, const chat_message&)>& visitor,
+  std::int64_t from_ms, std::optional<std::int64_t> until_ms) const {
+  const auto it = index_->threads.find(conversation);
+  if (it == index_->threads.end()) {
+    return;
+  }
+  const auto projection = include_text ? message_projection::activity_with_text
+                                       : message_projection::activity;
+  const auto& all = it->second;
+  const auto before = [](const index::location& row, std::int64_t time) { return row.time_ms < time; };
+  const auto first = std::lower_bound(all.begin(), all.end(), from_ms, before);
+  const auto last = until_ms ? std::lower_bound(first, all.end(), *until_ms, before) : all.end();
+  auto rows = std::span(first, last);
+  auto position = static_cast<std::size_t>(first - all.begin());
+  while (!rows.empty()) {
+    const auto count = std::min<std::size_t>(rows.size(), 256);
+    for (const auto& entry : index_->read(rows.first(count), projection)) {
+      if (entry.message.conversation != conversation) {
+        throw std::runtime_error("Message history changed; refresh messages");
+      }
+      if (!visitor(position++, entry.message)) {
+        return;
+      }
+    }
+    rows = rows.subspan(count);
+  }
+}
+
+std::vector<exported_chat_message> chat_history::messages_at(
+  const std::string& conversation, const std::vector<std::size_t>& positions) const {
+  const auto& rows = index_->threads.at(conversation);
+  std::vector<index::location> selected;
+  for (const auto pos : positions) {
+    selected.push_back(rows.at(pos));
+  }
+  auto entries = index_->read(selected);
   for (const auto& entry : entries) {
     if (entry.message.conversation != conversation) {
       throw std::runtime_error("Message history changed; refresh messages");

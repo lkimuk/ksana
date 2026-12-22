@@ -192,6 +192,9 @@ struct chat_message {
   std::optional<chat_message_contact> contact;
   std::optional<chat_message_reference> reference;
   std::optional<chat_message_system> system;
+  // History reads retain the indexed precision and distinguish missing direction from incoming.
+  std::int64_t create_time_ms = 0;
+  bool direction_known = false;
 };
 
 bool is_chat_room_username(std::string_view username);
