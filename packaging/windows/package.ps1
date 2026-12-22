@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)][string]$BuildDir,
     [string]$OutputDir = "",
     [string]$Configuration = "Release",
-    [string]$InnoSetupCompiler = ""
+    [string]$InnoSetupCompiler = "",
+    [string]$CrtRedistDir = ""
 )
 
 # Package ksana-ui as a Windows x64 release: stage -> install -> verify -> Inno Setup installer.
@@ -43,18 +44,44 @@ $exe = Join-Path $builtRuntimeDir 'ksana-ui.exe'
 New-Item -ItemType Directory -Force -Path $stageBinDir | Out-Null
 Copy-Item -LiteralPath $exe -Destination $stageBinDir -Force
 foreach ($runtimeFile in @(
-    'sqlite3.dll', 'libcrypto-3-x64.dll', 'dxcompiler.dll', 'dxil.dll', 'zstd.dll',
-    'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll',
-    'msvcp140_codecvt_ids.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll',
-    'concrt140.dll'
+    'sqlite3.dll', 'libcrypto-3-x64.dll', 'dxcompiler.dll', 'dxil.dll', 'zstd.dll'
 )) {
     $source = Join-Path $builtRuntimeDir $runtimeFile
     if (Test-Path -LiteralPath $source -PathType Leaf) {
         Copy-Item -LiteralPath $source -Destination $stageBinDir -Force
     }
 }
-Get-ChildItem -LiteralPath $builtRuntimeDir -Filter '*.dll' |
-    Where-Object { $_.Name -like 'Qt6*' } |
+# Deploy the MSVC C++ runtime app-locally so the installer runs without the VC++ redistributable installed.
+$crtSourceDir = $null
+if ($CrtRedistDir) {
+    $crtSourceDir = (Resolve-Path -LiteralPath $CrtRedistDir).Path
+} else {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+        $vsInstall = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($vsInstall) {
+            $crtSourceDir = Get-ChildItem -Path (Join-Path $vsInstall 'VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT') -Directory -ErrorAction SilentlyContinue |
+                Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'msvcp140_1.dll') -PathType Leaf } |
+                Sort-Object Name -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+        }
+    }
+}
+if (-not $crtSourceDir) {
+    throw 'MSVC C++ runtime redistributable (Microsoft.VC143.CRT) was not found; pass -CrtRedistDir'
+}
+foreach ($crtFile in @(
+    'concrt140.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll',
+    'msvcp140_codecvt_ids.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll'
+)) {
+    $source = Join-Path $crtSourceDir $crtFile
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        throw "MSVC redistributable is missing $crtFile under $crtSourceDir"
+    }
+    Copy-Item -LiteralPath $source -Destination $stageBinDir -Force
+}
+Get-ChildItem -LiteralPath $builtRuntimeDir -Filter 'Qt6*.dll' |
+    Where-Object { $_.Name -ne 'Qt6Test.dll' } |
     Copy-Item -Destination $stageBinDir -Force
 foreach ($runtimeDirectory in @(
     'generic',
@@ -63,7 +90,6 @@ foreach ($runtimeDirectory in @(
     'networkinformation',
     'platforms',
     'qml',
-    'qmltooling',
     'tls'
 )) {
     $runtimeDirectoryPath = Join-Path $builtRuntimeDir $runtimeDirectory
@@ -75,7 +101,9 @@ foreach ($runtimeDirectory in @(
 $forbiddenReleaseFiles = Get-ChildItem -LiteralPath $stageBinDir -Recurse -File |
     Where-Object {
         $_.Extension -in @('.pdb', '.map', '.lib', '.exp', '.log') -or
-        $_.Name -match '_tests\.exe$'
+        $_.Name -match '_tests\.exe$' -or
+        $_.Name -eq 'Qt6Test.dll' -or
+        $_.FullName -match '\\qmltooling\\'
     }
 if ($forbiddenReleaseFiles) {
     throw "Release package contains development artifacts:`n$($forbiddenReleaseFiles.FullName -join [Environment]::NewLine)"
@@ -90,12 +118,15 @@ foreach ($requiredFile in @(
     'sqlite3.dll',
     'libcrypto-3-x64.dll',
     'msvcp140.dll',
+    'msvcp140_1.dll',
+    'msvcp140_2.dll',
     'vcruntime140.dll',
     'vcruntime140_1.dll',
     'platforms\qwindows.dll',
     'imageformats\qsvg.dll',
     'iconengines\qsvgicon.dll',
-    'qml\QtQuick\qtquick2plugin.dll'
+    'qml\QtQuick\qtquick2plugin.dll',
+    'qml\QtQuick\Controls\Material\qmldir'
 )) {
     if (-not (Test-Path -LiteralPath (Join-Path $stageBinDir $requiredFile) -PathType Leaf)) {
         throw "Staged package is missing runtime dependency: $requiredFile"
