@@ -11,6 +11,7 @@
 #include <ctime>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -324,6 +325,30 @@ void run_message_exporter_contract_tests() {
 
   const auto messages = export_group_messages(paths, -1);
   require(messages.size() == 6, "group_only should export only chatroom messages");
+
+  ksana::core::message_export_options contact_options;
+  contact_options.contacts_db_path = paths.contacts_db;
+  const ksana::core::chat_history contacts_archive({paths.message_db}, contact_options);
+  std::map<std::string, ksana::core::chat_contact_name_source> name_sources;
+  contacts_archive.visit_contact_names(
+    [&](const std::string& name, ksana::core::chat_contact_name_source source) {
+      name_sources[name] = source;
+      return true;
+    });
+  require(name_sources["Alice Nick"] == ksana::core::chat_contact_name_source::nickname,
+    "nickname source mismatch");
+  require(name_sources["Alice Remark"] == ksana::core::chat_contact_name_source::remark,
+    "remark source mismatch");
+  require(name_sources.contains("Bob Nick")
+      && name_sources["Bob Nick"] == ksana::core::chat_contact_name_source::nickname,
+    "missing remark contact nickname mismatch");
+  require(!name_sources.contains(""), "empty remark must not be visited");
+  require(!name_sources.contains("Room Nick") && !name_sources.contains("C++ Joie de Coding"),
+    "room profile must not be visited as a contact");
+  std::size_t visited = 0;
+  contacts_archive.visit_contact_names(
+    [&](const std::string&, ksana::core::chat_contact_name_source) { return ++visited < 1; });
+  require(visited == 1, "contact visit must stop when the visitor returns false");
 
   const auto& incoming = find_message(messages, 10);
   require(incoming.message.conversation == "room@chatroom", "conversation id should resolve");

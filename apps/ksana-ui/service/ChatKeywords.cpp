@@ -137,6 +137,7 @@ KeywordIndex indexKeywords(const core::chat_history& archive, const QString& con
     if (!canceled.load()) {
         terms.finish(index);
         if (canceled.load()) return {};
+        people.finish(index);
         index.emoji = ranked(symbols, index, "emoji:");
         index.phrases = ranked(phrases, index, "phrase:", 2);
         index.people = ranked(people.counts, index, "person:");

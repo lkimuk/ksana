@@ -9,22 +9,57 @@ const QString surnames = QStringLiteral(
     "王李张刘陈杨黄赵吴周徐孙马朱胡郭何林高罗郑梁谢宋唐许韩冯邓曹彭曾萧肖田董潘袁蔡余杜叶程苏魏吕丁任沈姚卢姜崔"
     "钟陆汪范金石廖贾夏韦傅方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严赖武戴莫孔向汤");
 const QSet<QString> excluded{"所有人", "全体成员", "大家", "微信", "小程序", "小红书", "老毛病", "小黄车", "文件传输助手"};
+
+bool hasNameCharacter(const QString& word)
+{
+    return std::any_of(word.cbegin(), word.cend(), [](QChar c) { return c.isLetterOrNumber(); });
+}
+
+// An ordinary dictionary word (verb, adjective, time word, pronoun, particle)
+// is never a name candidate on its own. Unknown out-of-dictionary words and
+// noun/nr entries remain eligible and are judged by context and corpus usage.
+bool ordinaryWord(const QString& word)
+{
+    if (isEverydayWord(word)) return true;
+    const auto tag = wordTag(word);
+    if (tag.isEmpty() || tag == QStringLiteral("x") || tag.startsWith(QStringLiteral("nr"))
+        || tag.startsWith(QStringLiteral("n"))) {
+        return false;
+    }
+    return true;
+}
+
+bool plausibleName(const QString& name)
+{
+    return name.size() >= 2 && name.size() <= 24 && hasNameCharacter(name)
+        && !excluded.contains(name);
+}
 }
 
 ChatPeople::ChatPeople(const core::chat_history& archive, const QString& conversation, const std::atomic_bool& canceled)
 {
     QSet<QString> names;
-    auto remember = [&](const std::string& value) {
-        auto name = QString::fromStdString(value).trimmed();
-        if (name.size() >= 2 && name.size() <= 24 && !excluded.contains(name) && !name.startsWith("wxid_")) names.insert(name);
+    auto remember = [&](const std::string& value, bool confirmed) {
+        const auto name = QString::fromStdString(value).trimmed();
+        if (plausibleName(name) && !name.startsWith("wxid_")) {
+            names.insert(name);
+            if (confirmed) confirmedNames_.insert(name);
+        }
         return !canceled.load();
     };
-    archive.visit_contact_names(remember);
+    // Remarks are deliberately set by the account owner and are stronger
+    // evidence than self-chosen nicknames.
+    archive.visit_contact_names([&](const std::string& value, core::chat_contact_name_source source) {
+        return remember(value, source == core::chat_contact_name_source::remark);
+    });
     if (conversation.endsWith("@chatroom") && !canceled.load()) {
-        for (const auto& member : archive.room_members(conversation.toStdString()))
-            if (!remember(member.room_display_name)) return;
+        for (const auto& member : archive.room_members(conversation.toStdString())) {
+            if (!remember(member.room_display_name, false)) return;
+            if (!remember(member.contact.remark, true)) return;
+        }
     }
-    for (const auto& name : std::as_const(names)) aliases_[name.front()].append(name);
+    for (const auto& name : names)
+        aliases_[name.front()].append(name);
     for (auto& list : aliases_)
         std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.size() > b.size(); });
 }
@@ -40,7 +75,10 @@ void ChatPeople::mentions(const QString& text, int position, std::optional<bool>
     while (matches.hasNext()) {
         const auto match = matches.next();
         const auto label = match.captured(1);
-        if (!excluded.contains(label)) counts[label].record(mine, position);
+        if (!excluded.contains(label) && hasNameCharacter(label)) {
+            counts[label].record(mine, position);
+            explicitlyMentioned_.insert(label);
+        }
         for (auto i = match.capturedStart(1); i < match.capturedEnd(1); ++i) mentions_.insert(i);
     }
 }
@@ -76,20 +114,44 @@ void ChatPeople::add(QStringView clause, const QStringList& tokens, int position
         QString name;
         if (surname) {
             const auto found = title.matchView(rest);
-            if (found.hasMatch() && boundary(found.capturedLength())) name = found.captured();
+            if (found.hasMatch() && boundary(found.capturedLength())) {
+                name = found.captured();
+                ++strongMentions_[name];
+            }
         }
         if (name.isEmpty() && aliases != aliases_.cend()) {
             for (const auto& alias : *aliases) {
                 if (!rest.startsWith(alias) || !boundary(alias.size())) continue;
-                if (context(alias.size()) || clause == alias) { name = alias; break; }
+                const bool suffixHit = suffix.matchView(rest.sliced(alias.size())).hasMatch();
+                const bool strong = addressed || suffixHit;
+                // Dictionary/ordinary words need an explicit address
+                // (找/约了/告诉…) or a standalone message; generic context
+                // like 一起/今天 is not evidence.
+                if (ordinaryWord(alias) && !addressed && clause != alias) continue;
+                if (strong || clause == alias) {
+                    name = alias;
+                    if (strong) ++strongMentions_[name];
+                    else ++weakMentions_[name];
+                    break;
+                }
             }
         }
-        if (name.isEmpty() && nickname && boundary(2) && context(2)) name = rest.first(2).toString();
-        if (name.isEmpty() && surname && token.size() >= 2 && token.size() <= 4 && context(token.size())) {
+        if (name.isEmpty() && nickname && boundary(2) && context(2)) {
+            const auto candidate = rest.first(2).toString();
+            if (!ordinaryWord(candidate)) {
+                name = candidate;
+                ++strongMentions_[name];
+            }
+        }
+        if (name.isEmpty() && surname && token.size() >= 2 && token.size() <= 4 && !ordinaryWord(token)
+            && context(token.size())) {
             auto it = personTags_.constFind(token);
             const bool person = it == personTags_.cend() ? hasPersonTag(token) : it.value();
             if (it == personTags_.cend()) personTags_.insert(token, person);
-            if (person) name = token;
+            if (person) {
+                name = token;
+                ++strongMentions_[name];
+            }
         }
         if (name.isEmpty() || excluded.contains(name)) continue;
         if (name == "小雨" && !addressed) {
@@ -98,6 +160,34 @@ void ChatPeople::add(QStringView clause, const QStringList& tokens, int position
         }
         counts[name].record(mine, position);
         consumed = start + name.size();
+    }
+}
+
+void ChatPeople::finish(const KeywordIndex& index)
+{
+    for (auto it = counts.begin(); it != counts.end();) {
+        const auto& name = it.key();
+        const bool explicitMention = explicitlyMentioned_.contains(name);
+        const int weak = weakMentions_.value(name, 0);
+        const int strong = strongMentions_.value(name, 0);
+        const bool confirmed = confirmedNames_.contains(name);
+        // An everyday word is only a name when explicitly @mentioned or
+        // addressed ("约了周末", "告诉小雨"), never from generic conversation.
+        bool drop = !explicitMention && isEverydayWord(name) && strong == 0;
+        if (!drop && !explicitMention && !confirmed && strong == 0) {
+            // A self-chosen nickname that looks like a dictionary word (noun,
+            // verb, time word) is ambiguous; keep it only when its standalone
+            // mentions account for all of its uses. Remarks are deliberately
+            // assigned by the account owner and keep their evidence.
+            const auto tag = wordTag(name);
+            const bool dictionaryWord = !tag.isEmpty() && tag != QStringLiteral("x")
+                && !tag.startsWith(QStringLiteral("nr"));
+            const int rank = index.rankByWord.value(name, 0);
+            const int wordTotal = rank > 0 ? index.ranking.at(rank - 1).total() : 0;
+            drop = dictionaryWord && wordTotal > weak;
+        }
+        if (drop) it = counts.erase(it);
+        else ++it;
     }
 }
 } // namespace ksana::ui

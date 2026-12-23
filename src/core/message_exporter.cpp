@@ -803,11 +803,14 @@ public:
     return enrichment;
   }
 
-  void visit_contact_names(const std::function<bool(const std::string&)>& visitor) const {
+  void visit_contact_names(
+    const std::function<bool(const std::string&, chat_contact_name_source)>& visitor) const {
     for (const auto& [username, profile] : contact_by_username_) {
       if (is_chat_room_username(username) || username.starts_with("gh_") || username == "filehelper") continue;
-      if (!profile.nickname.empty() && !visitor(profile.nickname)) return;
-      if (!profile.remark.empty() && profile.remark != profile.nickname && !visitor(profile.remark)) return;
+      if (!profile.nickname.empty() &&
+          !visitor(profile.nickname, chat_contact_name_source::nickname)) return;
+      if (!profile.remark.empty() && profile.remark != profile.nickname &&
+          !visitor(profile.remark, chat_contact_name_source::remark)) return;
     }
   }
 
@@ -1378,7 +1381,8 @@ std::optional<chat_contact_profile> chat_history::contact(const std::string& use
   return index_->contacts->enrich(message).conversation_contact;
 }
 
-void chat_history::visit_contact_names(const std::function<bool(const std::string&)>& visitor) const {
+void chat_history::visit_contact_names(
+  const std::function<bool(const std::string&, chat_contact_name_source)>& visitor) const {
   if (index_->contacts) index_->contacts->visit_contact_names(visitor);
 }
 

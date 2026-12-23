@@ -111,15 +111,46 @@ const Lexicon& sharedLexicon()
 }
 } // namespace
 
-bool hasPersonTag(const QString& token)
+const QSet<QString>& stopWords()
+{
+    static const QSet<QString> words{
+        "这个", "那个", "一个", "我们", "你们", "他们", "自己", "就是", "已经", "还是", "然后", "什么", "怎么",
+        "这样", "没有", "不是", "可以", "一下", "现在", "如果", "因为", "所以", "时候", "真的", "知道", "觉得",
+        "但是", "还有", "这些", "那么", "那里", "一个人", "我在", "我想", "我要", "有点", "一起去", "到了", "想去",
+        "the", "an", "of", "and", "to", "it", "is", "in", "on", "you", "that", "this", "for", "my", "are", "with", "we"};
+    return words;
+}
+
+const QSet<QString>& conversationalWords()
+{
+    static const QSet<QString> words{
+        "哈哈", "嘿嘿", "呵呵", "嘻嘻", "呜呜", "嗯嗯", "啊啊", "哦哦", "哇哇", "呀呀", "好的", "好呀", "好哒",
+        "好好好", "收到", "明白", "谢谢", "没事", "好吧", "好啦", "好啊", "是的", "对啊", "感觉", "好像", "这么",
+        "今天", "明天", "昨天", "一起", "刚刚", "可能", "应该", "那个", "确实", "哈哈哈", "宝宝", "宝贝", "晚安", "早安",
+        "不知道", "好耶", "贴贴", "绝绝子", "破防", "无语", "笑死", "为什么", "想要", "希望"};
+    return words;
+}
+
+bool isEverydayWord(QStringView word)
+{
+    const auto text = word.toString();
+    return stopWords().contains(text) || conversationalWords().contains(text);
+}
+
+QString wordTag(const QString& token)
 {
 #ifdef KSANA_WITH_CPPJIEBA
     const auto& lexer = sharedLexicon();
-    return lexer.segmenter && lexer.segmenter->LookupTag(token.toStdString()).starts_with("nr");
+    return lexer.segmenter ? QString::fromStdString(lexer.segmenter->LookupTag(token.toStdString())) : QString();
 #else
     Q_UNUSED(token);
-    return false;
+    return {};
 #endif
+}
+
+bool hasPersonTag(const QString& token)
+{
+    return wordTag(token).startsWith(QStringLiteral("nr"));
 }
 
 QVector<ExpressionMatch> chatExpressions(QStringView clause)

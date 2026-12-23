@@ -1073,6 +1073,11 @@ private slots:
             "CREATE TABLE chat_room(id INTEGER,username TEXT,owner TEXT,ext_buffer BLOB);"
             "CREATE TABLE chatroom_member(room_id INTEGER,member_id INTEGER);"
             "INSERT INTO contact VALUES(1,'mock1','星河','松果'),(2,'mock2','小雨','小红'),(3,'team@chatroom','小组','');"
+            // Everyday words used as nicknames must not turn ordinary chat into names.
+            "INSERT INTO contact VALUES(4,'mock4','哈哈','周末'),(5,'mock5','我们','谢谢'),(6,'mock6','里缪','——');"
+            // Dictionary words: a self-chosen nickname that is mainly used as an
+            // ordinary word is dropped, an owner-set remark keeps its evidence.
+            "INSERT INTO contact VALUES(7,'mock7','咖啡',''),(8,'mock8','','奶茶');"
             // A room-specific display name (海鸥) that does not appear in the address book.
             "INSERT INTO chat_room VALUES(3,'team@chatroom','mock1',x'0a0f0a056d6f636b311206e6b5b7e9b8a5');"
             "INSERT INTO chatroom_member VALUES(3,1);"
@@ -1086,7 +1091,11 @@ private slots:
             "<refermsg><content>爱你</content></refermsg></appmsg></msg>'),"
             "('demo',%1+10,1,1,'小红书上看到的，打开小程序，老毛病又犯了，今天有小雨，小黄车没电了，明天有小雨记得带伞'),"
             "('demo',%1+11,1,1,'今天约了小雨，明天找杨老师，小李去杭州了，找李白'),"
-            "('demo',%1+12,0,1,'@小李 @所有人 test@example.com，星河，松果'),('other',%1,0,1,'星河，松果');"
+            "('demo',%1+12,0,1,'@小李 @所有人 test@example.com，星河，松果'),('other',%1,0,1,'星河，松果'),"
+            "('demo',%1+13,0,1,'哈哈，周末一起，我们明天去，谢谢老师，不知道说啥，好耶'),"
+            "('demo',%1+14,0,1,'周末'),('demo',%1+15,0,1,'我们'),('demo',%1+16,0,1,'里缪'),"
+            "('demo',%1+17,0,1,'今天喝了咖啡，也喝了奶茶'),('demo',%1+18,0,1,'咖啡'),('demo',%1+19,0,1,'奶茶'),"
+            "('demo',%1+20,0,1,'今天约了周末');"
             "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<36) "
             "INSERT INTO Msg_0 SELECT 'demo',%1+100+i,1,1,'sample'||i||' sample'||i||' sample'||i FROM seq;")
             .arg(today.addDays(-1).startOfDay().toSecsSinceEpoch());
@@ -1100,6 +1109,18 @@ private slots:
         const auto result = ksana::ui::indexKeywords(archive, "demo", -3, today, cancel);
         for (const auto& label : {"小红", "小程", "老毛", "小黄", "所有人", "example"})
             QVERIFY2(!result.positions.contains(QString("person:") + label), label);
+        // Common-word nicknames (哈哈, 周末, 我们, 谢谢) and punctuation-only
+        // aliases must not be reported as people from ordinary vocabulary.
+        for (const auto& label : {"哈哈", "嘻嘻", "好耶", "我们", "明天", "谢谢", "不知道", "——"})
+            QVERIFY2(!result.positions.contains(QString("person:") + label), label);
+        // 咖啡 is only a nickname and is mostly used as a word in the corpus;
+        // 奶茶 is an owner remark and survives. An explicit address (约了周末)
+        // promotes the everyday word from the standalone message.
+        QVERIFY(!result.positions.contains("person:咖啡"));
+        QVERIFY(result.positions.contains("person:奶茶"));
+        QCOMPARE(result.positions.value("person:周末").size(), 2);
+        // A real non-dictionary nickname and a surname title still count.
+        QVERIFY2(result.positions.contains("person:里缪"), "里缪");
         for (const auto& label : {"小雨", "杨老师", "星河", "松果"})
             QVERIFY2(result.positions.value(QString("person:") + label).size() == 1, label);
 #ifdef KSANA_WITH_CPPJIEBA

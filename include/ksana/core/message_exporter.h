@@ -101,6 +101,15 @@ struct chat_conversation_summary {
   std::size_t count;
 };
 
+// Where a display name came from: nicknames are self-chosen and can be any
+// word, remarks are deliberately set by the owner. Callers can weight evidence
+// accordingly. Room display names are not visited here; they come from
+// chat_room_member_export_options::room_display_name and room_members().
+enum class chat_contact_name_source {
+  nickname,
+  remark,
+};
+
 // Snapshot of row locations, not message bodies. Paths must belong to one account.
 class chat_history {
 public:
@@ -110,7 +119,8 @@ public:
   void visit_timeline(const std::string& conversation,
     const std::function<bool(std::int64_t time_ms, int local_type)>& visitor) const;
   [[nodiscard]] std::optional<chat_contact_profile> contact(const std::string& username) const;
-  void visit_contact_names(const std::function<bool(const std::string&)>& visitor) const;
+  void visit_contact_names(
+    const std::function<bool(const std::string&, chat_contact_name_source)>& visitor) const;
   [[nodiscard]] std::vector<chat_room_member> room_members(const std::string& conversation) const;
   [[nodiscard]] const std::string& self_username() const;
   // Skip the newest 'offset' messages and return the preceding page oldest first.
