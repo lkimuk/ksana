@@ -35,6 +35,12 @@ set(KSANA_UI_SOURCES
     service/ChatInsights.h
     service/ChatKeywords.cpp
     service/ChatKeywords.h
+    service/ChatPeople.cpp
+    service/ChatPeople.h
+    service/ChatTokenizer.cpp
+    service/ChatTokenizer.h
+    service/ChatTerms.cpp
+    service/ChatTerms.h
     controller/DatabaseController.cpp
     controller/DatabaseController.h
     controller/DecryptionController.cpp
@@ -71,7 +77,26 @@ if(WIN32)
     list(APPEND KSANA_ANALYSIS_LIBS icu)
 endif()
 
+# Embed the dictionaries in both binaries: a release must not depend on the
+# working directory, a Python install or a runtime download.
+set(KSANA_JIEBA_DIR "${PROJECT_SOURCE_DIR}/third_party/cppjieba")
+function(ksana_chat_resources target)
+    qt_add_resources(${target} "${target}_lexicon" PREFIX "/chat" BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources"
+        FILES resources/chat-words.txt resources/chat-phrases.txt resources/chat-expressions.txt)
+    if(EXISTS "${KSANA_JIEBA_DIR}/include/cppjieba/MixSegment.hpp")
+        target_include_directories(${target} SYSTEM PRIVATE "${KSANA_JIEBA_DIR}/include")
+        target_compile_definitions(${target} PRIVATE KSANA_WITH_CPPJIEBA=1)
+        qt_add_resources(${target} "${target}_jieba" PREFIX "/chat" BASE "${KSANA_JIEBA_DIR}"
+            FILES "${KSANA_JIEBA_DIR}/dict/jieba.dict.utf8" "${KSANA_JIEBA_DIR}/dict/hmm_model.utf8"
+                  "${KSANA_JIEBA_DIR}/LICENSE.cppjieba" "${KSANA_JIEBA_DIR}/LICENSE.limonp"
+                  "${KSANA_JIEBA_DIR}/LICENSE.jieba")
+    else()
+        message(STATUS "cppjieba unavailable: using system segmentation with the chat lexicon")
+    endif()
+endfunction()
+
 qt_add_executable(ksana-ui main.cpp ${KSANA_UI_SOURCES})
+ksana_chat_resources(ksana-ui)
 
 set_source_files_properties(ui/qml/main.qml PROPERTIES
     QT_RESOURCE_ALIAS main.qml
@@ -118,6 +143,7 @@ if(BUILD_TESTING)
     find_package(Qt6Test QUIET)
     if(TARGET Qt6::Test)
         add_executable(account_switch_tests tests/account_switch_tests.cpp ${KSANA_UI_SOURCES})
+        ksana_chat_resources(account_switch_tests)
         qt_add_resources(account_switch_tests "test_icons" PREFIX "/icons"
             BASE "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons" FILES ${KSANA_UI_ICONS})
         target_include_directories(account_switch_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
