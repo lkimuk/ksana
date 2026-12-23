@@ -41,6 +41,15 @@ ApplicationWindow {
                                             || moments.busy || images.busy
     }
 
+    K.WorkflowStatus {
+        id: taskStatus
+        objectName: "taskStatus"
+        controller: controllers.decryption
+        database: controllers.database
+        stageCode: controllers.decryption.keyStatus
+        version: appVersion
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -79,16 +88,18 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 spacing: 0
                 K.WorkflowNotice {
-                    id: taskNotice
                     objectName: "taskNotice"
                     Layout.fillWidth: true
                     Layout.leftMargin: K.Theme.margin
                     Layout.rightMargin: K.Theme.margin
                     Layout.topMargin: 12
-                    visible: hasRun && (mainWindow.activeView === "overview" || mainWindow.activeView === "decrypt")
-                    controller: controllers.decryption
-                    database: controllers.database
-                    version: appVersion
+                    visible: taskStatus.hasRun && (mainWindow.activeView === "overview" || mainWindow.activeView === "decrypt")
+                    task: taskStatus
+                    offerDetails: mainWindow.activeView !== "decrypt" || !decryptionPage.failuresOnly
+                    onFailuresRequested: {
+                        mainWindow.activeView = "decrypt"
+                        decryptionPage.showFailures()
+                    }
                     onCopyRequested: function(summary) { applicationController.copyToClipboard(summary) }
                 }
                 Item {
@@ -111,6 +122,8 @@ ApplicationWindow {
                     }
 
                     K.DecryptionPage {
+                        id: decryptionPage
+                        task: taskStatus
                         anchors.fill: parent
                         visible: activeView === "decrypt"
                         databaseController: controllers.database
@@ -156,10 +169,10 @@ ApplicationWindow {
         K.StatusBar {
             Layout.fillWidth: true
             status: controllers.database.busy ? "正在扫描本地数据…"
-                  : taskNotice.running ? taskNotice.summary
+                  : taskStatus.running ? taskStatus.summary
                   : controllers.messages.busy ? "正在加载消息…"
                   : controllers.moments.busy ? "正在处理朋友圈数据…"
-                  : taskNotice.hasRun ? "最近一次  ·  " + taskNotice.summary + "  ·  " + taskNotice.stamp
+                  : taskStatus.hasRun ? "最近一次  ·  " + taskStatus.summary + "  ·  " + taskStatus.stamp
                   : controllers.database.hasDatabases ? "本地数据    /    " + controllers.database.databaseCount + " 个数据库    /    " + controllers.decryption.decryptedCount + " 个可用"
                   : "未找到本地数据"
             version: appVersion

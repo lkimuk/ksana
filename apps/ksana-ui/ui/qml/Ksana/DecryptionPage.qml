@@ -6,7 +6,20 @@ Item {
     id: root
     required property var decryptionController
     required property var databaseController
+    required property WorkflowStatus task
     readonly property var stateData: decryptionController
+    readonly property bool working: task.running || stateData.busy
+    property bool failuresOnly: false
+    function showFailures() {
+        failuresOnly = task.canInspectFailures
+        results.positionViewAtBeginning()
+    }
+    Connections {
+        target: root.task
+        function onCanInspectFailuresChanged() {
+            if (!root.task.canInspectFailures) root.failuresOnly = false
+        }
+    }
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Theme.margin
@@ -15,9 +28,9 @@ Item {
             title: "数据库解密"
             detail: root.databaseController.selectedAccount || "尚未选择账号"
             PrimaryButton {
-                text: root.stateData.busy ? "处理中…" : "开始解密"
+                text: root.working ? "处理中…" : "开始解密"
                 glyph: "key"
-                enabled: root.databaseController.hasDatabases && !root.stateData.busy
+                enabled: root.databaseController.hasDatabases && !root.working
                 onClicked: root.stateData.decryptDatabases(root.databaseController.databasePaths())
             }
         }
@@ -38,7 +51,7 @@ Item {
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                     ColumnLayout {
                         width: scroll.availableWidth - 10
-                        enabled: !root.stateData.busy
+                        enabled: !root.working
                         spacing: 12
                         WorkflowField {
                             label: "数据库输出根目录"
@@ -70,20 +83,69 @@ Item {
             Panel {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                title: "处理结果"
-                detail: root.stateData.busy ? "正在处理…" : ""
-                RowLayout {
-                    Layout.fillWidth: true
-                    StatTile { label: "已发现"; value: root.databaseController.databaseCount; Layout.fillWidth: true }
-                    StatTile { label: "目标"; value: root.stateData.targetCount; Layout.fillWidth: true }
-                    StatTile { label: "可用"; value: root.stateData.decryptedCount; Layout.fillWidth: true }
-                }
-                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
-                ArtifactListView {
+                title: root.working ? "任务进度" : root.task.resultsCurrent ? "本次结果" : "已有文件"
+                detail: root.working ? "共 " + root.task.targets + " 个数据库" : ""
+                ColumnLayout {
+                    visible: root.working
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    model: root.stateData.artifactModel
-                    emptyText: root.stateData.busy ? "正在处理…" : "暂无输出文件"
+                    spacing: 12
+                    Item { Layout.fillHeight: true }
+                    UiText {
+                        objectName: "currentTaskStage"
+                        text: root.task.stage
+                        Layout.alignment: Qt.AlignHCenter
+                        font.pixelSize: 15
+                        font.weight: Font.DemiBold
+                    }
+                    ProgressBar {
+                        objectName: "taskActivity"
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 20
+                        Layout.rightMargin: 20
+                        indeterminate: visible && root.working
+                    }
+                    UiText {
+                        text: "各库的成功或失败结果会在任务结束后显示。"
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        color: Theme.secondary
+                        font.pixelSize: 12
+                    }
+                    Item { Layout.fillHeight: true }
+                }
+                RowLayout {
+                    visible: !root.working
+                    Layout.fillWidth: true
+                    StatTile { label: "目标"; value: root.task.resultsCurrent ? root.task.targets : root.stateData.targetCount; Layout.fillWidth: true }
+                    StatTile {
+                        label: root.task.resultsCurrent ? "成功" : "可用"
+                        value: root.task.resultsCurrent ? root.task.completed : root.stateData.decryptedCount
+                        Layout.fillWidth: true
+                        valueText: root.task.resultsCurrent && root.task.phase === "interrupted" ? "—" : ""
+                    }
+                    PrimaryButton {
+                        visible: root.task.canInspectFailures
+                        objectName: "toggleFailedFiles"
+                        text: root.failuresOnly ? "显示全部" : "仅看失败 (" + root.task.failed + ")"
+                        secondary: true
+                        onClicked: {
+                            root.failuresOnly = !root.failuresOnly
+                            results.positionViewAtBeginning()
+                        }
+                    }
+                }
+                Rectangle { visible: !root.working; Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
+                ArtifactListView {
+                    id: results
+                    objectName: "databaseResults"
+                    visible: !root.working
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    databaseResults: true
+                    model: root.failuresOnly ? root.stateData.artifactModel.failures : root.stateData.artifactModel
+                    emptyText: root.task.resultsCurrent && root.task.reason ? root.task.reason : "暂无输出文件"
                 }
                 UiText {
                     text: root.stateData.accountOutputDir

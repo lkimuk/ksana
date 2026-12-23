@@ -927,6 +927,24 @@ private:
     }
 
 private slots:
+    void artifactFailures()
+    {
+        ArtifactListModel model;
+        auto* failures = model.failures();
+        QSignalSpy changes(&model, &ArtifactListModel::failureCountChanged);
+        model.setEntries({{"sqlite", "available.sqlite", {}, {}}, {"snapshot", "copy.db", {}, {}},
+                          {"failed", "sample.db", "private diagnostic", {}}, {"not-failed", {}, {}, {}}});
+        QCOMPARE(model.rowCount(), 4);
+        QCOMPARE(model.failureCount(), 1);
+        QCOMPARE(failures->index(0, 0).data(ArtifactListModel::PathRole).toString(), "sample.db");
+        model.addEntry({"failed", "second.db", {}, {}});
+        QCOMPARE(model.failureCount(), 2);
+        QCOMPARE(model.rowCount(), 5);
+        model.clear();
+        QCOMPARE(failures->rowCount(), 0);
+        QVERIFY(changes.size() >= 3);
+    }
+
     void keywordSemantics()
     {
         QTemporaryDir temp;
@@ -1223,18 +1241,19 @@ private slots:
         // Loading existing files is not a run. Exercise feedback with synthetic UI
         // events only, without invoking any database processing or the clipboard.
         auto* notice = window->findChild<QQuickItem*>("taskNotice");
-        QVERIFY(notice);
+        auto* status = window->findChild<QObject*>("taskStatus");
+        QVERIFY(notice && status);
         QVERIFY(!notice->isVisible());
         data->taskStarted(2);
         QTRY_VERIFY(notice->isVisible());
-        QCOMPARE(notice->property("phase").toString(), "running");
-        QCOMPARE(notice->property("account").toString(), first);
-        QTRY_VERIFY(notice->property("elapsed").toDouble() > 0);
+        QCOMPARE(status->property("phase").toString(), "running");
+        QCOMPARE(status->property("account").toString(), first);
+        QTRY_VERIFY(status->property("elapsed").toDouble() > 0);
         data->taskFinished(0, "unverified");
-        QCOMPARE(notice->property("phase").toString(), "failed");
-        QVERIFY(!notice->property("reason").toString().isEmpty());
-        QVERIFY(!notice->property("stamp").toString().isEmpty());
-        const auto elapsed = notice->property("elapsed").toDouble();
+        QCOMPARE(status->property("phase").toString(), "failed");
+        QVERIFY(!status->property("reason").toString().isEmpty());
+        QVERIFY(!status->property("stamp").toString().isEmpty());
+        const auto elapsed = status->property("elapsed").toDouble();
         window->resize(980, 620);
         QTRY_VERIFY(notice->width() > 0 && notice->height() >= 60);
         const auto screenshots = qEnvironmentVariable("KSANA_UI_TEST_SCREENSHOTS");
@@ -1244,31 +1263,70 @@ private slots:
         }
         window->setProperty("activeView", "decrypt");
         QVERIFY(notice->isVisible());
-        QCOMPARE(notice->property("elapsed").toDouble(), elapsed);
+        QCOMPARE(status->property("elapsed").toDouble(), elapsed);
         data->taskStarted(2);
-        QCOMPARE(notice->property("finishedAt").toDouble(), 0.0);
+        QCOMPARE(status->property("finishedAt").toDouble(), 0.0);
+        QVERIFY(status->setProperty("stageCode", source + first));
+        QCOMPARE(status->property("stage").toString(), "等待进度更新");
+        QVERIFY(!status->property("diagnostic").toString().contains(first));
+        QVERIFY(status->setProperty("stageCode", "Snapshotting"));
+        QCOMPARE(status->property("stage").toString(), "创建快照");
+        QVERIFY(status->setProperty("stageCode", "Decrypting databases"));
+        QCOMPARE(status->property("stage").toString(), "处理数据库");
+        auto* activity = window->findChild<QQuickItem*>("taskActivity");
+        QTRY_VERIFY(activity && activity->isVisible() && activity->property("indeterminate").toBool());
+        if (!screenshots.isEmpty()) {
+            QTest::qWait(150);
+            QVERIFY(window->grabWindow().save(QDir(screenshots).filePath("task-running.png")));
+        }
+        data->artifactModel()->setEntries({{"sqlite", "sample.sqlite", {}, {}}, {"snapshot", "sample.db", {}, {}},
+            {"failed", "archive.db", "no candidate validated", "high"}});
         data->taskFinished(1, "finished");
-        QCOMPARE(notice->property("phase").toString(), "partial");
-        QVERIFY(notice->property("summary").toString().contains("1 / 2"));
+        QCOMPARE(status->property("phase").toString(), "partial");
+        QVERIFY(status->property("summary").toString().contains("1 / 2"));
+        QVERIFY(status->property("summary").toString().contains("失败 1"));
+        QVERIFY(!status->property("diagnostic").toString().contains("archive.db"));
+        QVERIFY(!activity->isVisible());
+        auto* results = window->findChild<QQuickItem*>("databaseResults");
+        QTRY_VERIFY(results && results->property("count").toInt() == 3);
+        window->setProperty("activeView", "overview");
+        auto* inspect = window->findChild<QQuickItem*>("viewTaskFailures");
+        QTRY_VERIFY(inspect && inspect->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(inspect, "click"));
+        QTRY_COMPARE(window->property("activeView").toString(), "decrypt");
+        QTRY_COMPARE(results->property("count").toInt(), 1);
         if (!screenshots.isEmpty()) {
             QTest::qWait(150);
             QVERIFY(window->grabWindow().save(QDir(screenshots).filePath("details-partial.png")));
         }
+        auto* toggle = window->findChild<QQuickItem*>("toggleFailedFiles");
+        QVERIFY(toggle && QMetaObject::invokeMethod(toggle, "click"));
+        QTRY_COMPARE(results->property("count").toInt(), 3);
+        QVERIFY(QMetaObject::invokeMethod(toggle, "click"));
+        QTRY_COMPARE(results->property("count").toInt(), 1);
+        QVERIFY(data->loadExistingArtifacts(sources));
+        QTRY_COMPARE(results->property("count").toInt(), 2);
+        QVERIFY(!inspect->isVisible());
+        QCOMPARE(status->property("failed").toInt(), 1);
         data->taskStarted(2);
+        QCOMPARE(status->property("failed").toInt(), 0);
         data->taskFinished(2, "finished");
-        QCOMPARE(notice->property("phase").toString(), "success");
-        QVERIFY(notice->property("reason").toString().isEmpty());
+        QCOMPARE(status->property("phase").toString(), "success");
+        QVERIFY(status->property("reason").toString().isEmpty());
         data->taskStarted(2);
         data->taskFinished(0, "interrupted");
-        QCOMPARE(notice->property("phase").toString(), "interrupted");
+        QCOMPARE(status->property("phase").toString(), "interrupted");
+        QCOMPARE(status->property("failed").toInt(), 0);
+        QVERIFY(!status->property("summary").toString().contains("成功"));
+        QVERIFY(!status->property("canInspectFailures").toBool());
         data->taskStarted(20);
         data->taskFinished(0, "cacheMiss");
-        QCOMPARE(notice->property("phase").toString(), "failed");
-        QVERIFY(notice->property("summary").toString().contains("0 / 20"));
-        QVERIFY(!notice->property("reason").toString().isEmpty());
+        QCOMPARE(status->property("phase").toString(), "failed");
+        QVERIFY(status->property("summary").toString().contains("0 / 20"));
+        QVERIFY(!status->property("reason").toString().isEmpty());
         data->taskStarted(2);
         data->taskFinished(0, "private-error:" + source + first);
-        const auto diagnostic = notice->property("diagnostic").toString();
+        const auto diagnostic = status->property("diagnostic").toString();
         QVERIFY(diagnostic.contains("0 / 2"));
         QVERIFY(!diagnostic.contains(first));
         QVERIFY(!diagnostic.contains(temp.path()));
@@ -1346,9 +1404,9 @@ private slots:
         picker->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_Down);
         QTRY_COMPARE(db->selectedAccount(), second);
-        QCOMPARE(notice->property("phase").toString(), "idle");
-        QVERIFY(notice->property("account").toString().isEmpty());
-        QVERIFY(!notice->property("hasRun").toBool());
+        QCOMPARE(status->property("phase").toString(), "idle");
+        QVERIFY(status->property("account").toString().isEmpty());
+        QVERIFY(!status->property("hasRun").toBool());
         QVERIFY(data->accountOutputDir() != firstDir);
         QVERIFY(!data->hasDecryptedSqlites());
         QVERIFY(!data->busy());

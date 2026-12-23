@@ -50,10 +50,17 @@ Item {
                     spacing: 10
                     RowLayout {
                         Layout.fillWidth: true
+                        visible: !root.dataState.busy
                         UiText { text: "可用数据库"; Layout.fillWidth: true; color: Theme.secondary }
                         UiText { text: root.available + " / " + root.total; font.weight: Font.DemiBold; font.pixelSize: 15 }
                     }
+                    ProgressBar {
+                        Layout.fillWidth: true
+                        visible: root.dataState.busy
+                        indeterminate: visible
+                    }
                     Rectangle {
+                        visible: !root.dataState.busy
                         Layout.fillWidth: true
                         implicitHeight: 7
                         radius: 3
@@ -67,6 +74,7 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         Glyph {
+                            visible: !root.dataState.busy
                             readonly property bool complete: root.total > 0 && root.available === root.total
                             name: complete ? "check" : "info"
                             size: 15
