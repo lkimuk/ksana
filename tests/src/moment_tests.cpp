@@ -1,9 +1,10 @@
+#include "temp_directory.h"
+
 #include <ksana/core/moment.h>
 
 #include <sqlite3.h>
 
 #include <cstddef>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -44,14 +45,6 @@ private:
 
   std::unique_ptr<sqlite3, database_deleter> db_;
 };
-
-std::filesystem::path make_db_path() {
-  const auto root =
-    std::filesystem::temp_directory_path() / ("ksana-moment-tests-" + std::to_string(std::rand()));
-  std::filesystem::remove_all(root);
-  std::filesystem::create_directories(root);
-  return root / "sns.db";
-}
 
 std::string blob_hex(std::string_view text) {
   static constexpr char digits[] = "0123456789ABCDEF";
@@ -186,7 +179,8 @@ std::string file_url(const std::filesystem::path& path) {
 }
 
 void run_moment_export_tests() {
-  const auto db_path = make_db_path();
+  const ksana::test::temp_directory temp;
+  const auto db_path = temp.path() / "sns.db";
   create_sns_db(db_path);
 
   ksana::core::moment_export_options options;
@@ -252,9 +246,7 @@ void run_moment_export_tests() {
   });
   require(callback_count == 1, "callback export should respect limit");
 
-  std::filesystem::remove_all(db_path.parent_path());
-
-  const auto no_username_db_path = make_db_path();
+  const auto no_username_db_path = temp.path() / "no-username.db";
   create_sns_db_without_username_column(no_username_db_path);
   options = {};
   options.sns_db_path = no_username_db_path;
@@ -263,14 +255,11 @@ void run_moment_export_tests() {
   const auto xml_filtered_posts = ksana::core::export_moments(options);
   require(xml_filtered_posts.size() == 1, "username filter should fall back to parsed XML");
   require(xml_filtered_posts[0].username == "alice", "XML username fallback mismatch");
-  std::filesystem::remove_all(no_username_db_path.parent_path());
 }
 
 void run_moment_media_download_tests() {
-  const auto root = std::filesystem::temp_directory_path() /
-                    ("ksana-moment-media-tests-" + std::to_string(std::rand()));
-  std::filesystem::remove_all(root);
-  std::filesystem::create_directories(root);
+  const ksana::test::temp_directory temp;
+  const auto& root = temp.path();
 
   const auto media_path = root / "source" / "image.jpg";
   const auto thumb_path = root / "source" / "thumb.jpg";
@@ -330,8 +319,6 @@ void run_moment_media_download_tests() {
   require(failed[0].status == ksana::core::moment_media_download_status::failed,
     "unsupported URL should fail per item");
   require(!failed[0].error.empty(), "failed result should include an error");
-
-  std::filesystem::remove_all(root);
 }
 
 } // namespace

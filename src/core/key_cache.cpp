@@ -1,6 +1,7 @@
 #include <ksana/core/key_cache.h>
 
 #include <ksana/core/key_validator.h>
+#include <ksana/core/parallel.h>
 
 #include <charconv>
 #include <chrono>
@@ -301,14 +302,24 @@ void key_cache_store::save(const std::vector<std::filesystem::path>& db_paths,
 key_cache_validation_result validate_cached_keys(
   const std::vector<std::filesystem::path>& db_paths, const std::vector<key_cache_entry>& entries) {
   key_cache_validation_result result;
+  if (db_paths.empty() || entries.empty()) {
+    return result;
+  }
 
-  for (const auto& db_path : db_paths) {
+  // Each database is read-only work with its own output slot, so results can
+  // be computed concurrently and merged in database order.
+  constexpr std::size_t parallel_threshold = 8;
+  std::vector<std::optional<key_candidate>> per_db(db_paths.size());
+  const auto workers =
+    resolve_parallel_workers(0, db_paths.size(), parallel_threshold);
+  parallel_for(db_paths.size(), workers, [&](std::size_t index) {
+    const auto& db_path = db_paths[index];
     salt_type db_salt;
     try {
       db_salt = read_database_salt(db_path);
     }
     catch (const std::exception&) {
-      continue;
+      return;
     }
 
     for (const auto& entry : entries) {
@@ -323,13 +334,20 @@ key_cache_validation_result validate_cached_keys(
         key_candidate candidate;
         candidate.enc_key = entry.key;
         candidate.salt = entry.salt;
-        result.candidates.push_back(candidate);
-        result.covered_paths.insert(db_path);
-        break;
+        per_db[index] = candidate;
+        return;
       }
       catch (const std::exception&) {
       }
     }
+  });
+
+  for (std::size_t index = 0; index < db_paths.size(); ++index) {
+    if (!per_db[index]) {
+      continue;
+    }
+    result.candidates.push_back(*per_db[index]);
+    result.covered_paths.insert(db_paths[index]);
   }
 
   return result;

@@ -1,3 +1,5 @@
+#include "temp_directory.h"
+
 #include <ksana/core/message_exporter.h>
 #include <ksana/core/image_resource.h>
 
@@ -6,7 +8,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <iostream>
@@ -50,26 +51,13 @@ private:
 };
 
 struct fixture_paths {
-  std::filesystem::path root;
-  std::filesystem::path message_db;
-  std::filesystem::path contacts_db;
-  std::filesystem::path head_images_db;
-  std::filesystem::path avatars;
+  ksana::test::temp_directory temp;
+  std::filesystem::path root = temp.path();
+  std::filesystem::path message_db = root / "message.db";
+  std::filesystem::path contacts_db = root / "contacts.db";
+  std::filesystem::path head_images_db = root / "head_images.db";
+  std::filesystem::path avatars = root / "avatars";
 };
-
-fixture_paths make_paths() {
-  const auto root = std::filesystem::temp_directory_path() /
-                    ("ksana-message-exporter-tests-" + std::to_string(std::rand()));
-  std::filesystem::remove_all(root);
-  std::filesystem::create_directories(root);
-  return {
-    .root = root,
-    .message_db = root / "message.db",
-    .contacts_db = root / "contacts.db",
-    .head_images_db = root / "head_images.db",
-    .avatars = root / "avatars",
-  };
-}
 
 std::string blob_hex(std::string_view text) {
   static constexpr char digits[] = "0123456789ABCDEF";
@@ -251,7 +239,7 @@ const ksana::core::exported_chat_message& find_message(
 }
 
 void run_activity_snapshot_tests() {
-  const auto paths = make_paths();
+  const fixture_paths paths{};
   constexpr std::int64_t start = 1700000000000LL;
   {
     sqlite_fixture db(paths.message_db);
@@ -309,11 +297,10 @@ void run_activity_snapshot_tests() {
     }
     require(rejected, "must reject reused rowid after timestamp or identity changes");
   }
-  std::filesystem::remove_all(paths.root);
 }
 
 void run_message_exporter_contract_tests() {
-  const auto paths = make_paths();
+  const fixture_paths paths{};
   create_message_db(paths.message_db);
   create_contacts_db(paths.contacts_db);
   create_head_images_db(paths.head_images_db);
@@ -462,8 +449,6 @@ void run_message_exporter_contract_tests() {
   require(known_city_stats[0].city == "Shenzhen", "known-only city mismatch");
   require(known_city_stats[1].province == "Shanghai", "known-only extra province mismatch");
   require(known_city_stats[1].city == "Pudong", "known-only extra city mismatch");
-
-  std::filesystem::remove_all(paths.root);
 }
 
 std::int64_t local_time(int year, int month, int day, int hour) {
@@ -477,7 +462,7 @@ std::int64_t local_time(int year, int month, int day, int hour) {
 }
 
 void run_message_frequency_tests() {
-  const auto paths = make_paths();
+  const fixture_paths paths{};
   create_message_db(paths.message_db);
 
   ksana::core::chat_frequency_options options;
@@ -555,8 +540,6 @@ void run_message_frequency_tests() {
   named.to_time = 0;
   const auto bob_counts = ksana::core::summarize_chat_message_daily_counts(named);
   require(bob_counts.size() == 1 && bob_counts[0].count == 1, "bob frequency mismatch");
-
-  std::filesystem::remove_all(paths.root);
 }
 
 } // namespace

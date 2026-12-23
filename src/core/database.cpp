@@ -103,37 +103,6 @@ public:
     };
   }
 
-  static void decrypt_aes_256_cbc(const encrypted_page_view& payload,
-    const key_type& enc_key,
-    const std::byte* iv) {
-    std::array<std::byte, database_iv_size> iv_copy {};
-    std::copy_n(iv, iv_copy.size(), iv_copy.begin());
-
-    const evp_cipher_context context;
-
-    int output_size = 0;
-    int final_size = 0;
-    const bool ok =
-      EVP_DecryptInit_ex(context.get(),
-        EVP_aes_256_cbc(),
-        nullptr,
-        reinterpret_cast<const unsigned char*>(enc_key.data()),
-        reinterpret_cast<unsigned char*>(iv_copy.data())) == 1 &&
-      EVP_CIPHER_CTX_set_padding(context.get(), 0) == 1 &&
-      EVP_DecryptUpdate(context.get(),
-        reinterpret_cast<unsigned char*>(payload.output.data()),
-        &output_size,
-        reinterpret_cast<const unsigned char*>(payload.encrypted.data()),
-        static_cast<int>(payload.encrypted.size())) == 1 &&
-      EVP_DecryptFinal_ex(context.get(),
-        reinterpret_cast<unsigned char*>(payload.output.data()) + output_size,
-        &final_size) == 1;
-
-    if (!ok || static_cast<std::size_t>(output_size + final_size) != payload.encrypted.size()) {
-      throw std::runtime_error("failed to decrypt database page");
-    }
-  }
-
   static std::array<std::byte, database_hmac_size> hmac_sha512(const key_type& mac_key,
     const std::byte* data,
     std::size_t data_size,
@@ -233,13 +202,50 @@ bool verify_page_hmac(const page_bytes& page, const key_type& enc_key, std::uint
            database_hmac_size) == 0;
 }
 
-page_bytes decrypt_page(
-  const page_bytes& page, const key_type& enc_key, std::uint32_t page_number) {
+struct page_decryptor::impl {
+  explicit impl(const key_type& enc_key) : enc_key(enc_key) {}
+
+  key_type enc_key;
+  evp_cipher_context context;
+};
+
+page_decryptor::page_decryptor(const key_type& enc_key)
+    : impl_(std::make_unique<impl>(enc_key)) {}
+
+page_decryptor::~page_decryptor() = default;
+page_decryptor::page_decryptor(page_decryptor&&) noexcept = default;
+page_decryptor& page_decryptor::operator=(page_decryptor&&) noexcept = default;
+
+page_bytes page_decryptor::decrypt(const page_bytes& page, std::uint32_t page_number) {
   page_bytes decrypted {};
   const database_page_layout layout(page, decrypted, page_number);
   const auto payload = layout.encrypted_payload();
   layout.seed_plain_header();
-  database_crypto::decrypt_aes_256_cbc(payload, enc_key, layout.iv());
+
+  std::array<std::byte, database_iv_size> iv_copy {};
+  std::copy_n(layout.iv(), iv_copy.size(), iv_copy.begin());
+
+  int output_size = 0;
+  int final_size = 0;
+  const bool ok =
+    EVP_DecryptInit_ex(impl_->context.get(),
+      EVP_aes_256_cbc(),
+      nullptr,
+      reinterpret_cast<const unsigned char*>(impl_->enc_key.data()),
+      reinterpret_cast<unsigned char*>(iv_copy.data())) == 1 &&
+    EVP_CIPHER_CTX_set_padding(impl_->context.get(), 0) == 1 &&
+    EVP_DecryptUpdate(impl_->context.get(),
+      reinterpret_cast<unsigned char*>(payload.output.data()),
+      &output_size,
+      reinterpret_cast<const unsigned char*>(payload.encrypted.data()),
+      static_cast<int>(payload.encrypted.size())) == 1 &&
+    EVP_DecryptFinal_ex(impl_->context.get(),
+      reinterpret_cast<unsigned char*>(payload.output.data()) + output_size,
+      &final_size) == 1;
+
+  if (!ok || static_cast<std::size_t>(output_size + final_size) != payload.encrypted.size()) {
+    throw std::runtime_error("failed to decrypt database page");
+  }
 
   return decrypted;
 }

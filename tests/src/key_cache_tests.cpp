@@ -1,6 +1,7 @@
+#include "temp_directory.h"
+
 #include <ksana/core/key_cache.h>
 
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -16,16 +17,9 @@ void expect(bool condition, const char* message) {
   }
 }
 
-std::filesystem::path make_temp_root() {
-  const auto root = std::filesystem::temp_directory_path() /
-                    ("ksana-key-cache-tests-" + std::to_string(std::rand()));
-  std::filesystem::remove_all(root);
-  std::filesystem::create_directories(root);
-  return root;
-}
-
 void writes_and_reads_legacy_plaintext_cache() {
-  const auto root = make_temp_root();
+  const ksana::test::temp_directory temp;
+  const auto& root = temp.path();
   const auto cache_path = root / "keys.txt";
   const std::string salt_hex = "00112233445566778899aabbccddeeff";
   const std::string key_hex = "000102030405060708090a0b0c0d0e0f"
@@ -42,8 +36,6 @@ void writes_and_reads_legacy_plaintext_cache() {
   expect(entries.size() == 1, "expected one legacy cache entry");
   expect(entries.front().salt.to_hex() == salt_hex, "legacy cache salt mismatch");
   expect(entries.front().key.to_hex() == key_hex, "legacy cache key mismatch");
-
-  std::filesystem::remove_all(root);
 }
 
 void reports_missing_paths() {
