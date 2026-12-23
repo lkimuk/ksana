@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -6,6 +7,14 @@ Popup {
     id: dialog
     objectName: "chatAnalysisDialog"
     required property var analysis
+    property bool globalMode: false
+    readonly property bool group: analysis.group
+    readonly property string peerLabel: group ? "其他成员" : "对方"
+    readonly property bool noDirection: !group && !globalMode && unidentified && tab === 2
+    readonly property var tabs: globalMode ? ["概览", "联系趋势", "会话排行", "历年变化", "地域分布"]
+        : group ? ["概览", "聊天趋势", "群成员", "内容分析", "时光轴", "互动关系", "地域分布"]
+                : ["概览", "聊天趋势", "互动习惯", "内容分析", "时光轴"]
+    signal inspect(string conversationId, int range)
     readonly property var stats: analysis.stats
     readonly property bool incomplete: (stats.unknown ?? 0) > 0
     readonly property bool unidentified: incomplete && stats.unknown === stats.total
@@ -33,8 +42,14 @@ Popup {
         detailTitle = ""
         analysis.clear()
     }
-    onTabChanged: {
+    function loadPage() {
+        if (globalMode || !stats.total) return
         if (tab === 3) analysis.loadKeywords()
+        if (group && tab === 5) analysis.loadLinks()
+    }
+    onTabChanged: {
+        if (tab !== 3 && !globalMode && analysis && (analysis.searching || analysis.literalResult.label)) analysis.searchText("")
+        loadPage()
         scroll.contentY = 0
     }
     Connections {
@@ -42,7 +57,7 @@ Popup {
         function onDismissed() { dialog.close() }
         function onStatsChanged() {
             scroll.contentY = 0
-            if (dialog.tab === 3 && dialog.analysis.stats.total) dialog.analysis.loadKeywords()
+            dialog.loadPage()
         }
     }
     function pct(n, total) {
@@ -68,6 +83,7 @@ Popup {
         id: selector
         required property var options
         required property int selected
+        property string keyPrefix: "analysisChoice"
         signal picked(int value)
         spacing: 4
         Repeater {
@@ -78,7 +94,7 @@ Popup {
                 required property int index
                 readonly property bool chosen: index === selector.selected
                 text: modelData
-                objectName: "analysisChoice" + index
+                objectName: selector.keyPrefix + index
                 implicitWidth: Math.max(44, contentItem.implicitWidth + 22)
                 implicitHeight: 28
                 hoverEnabled: true
@@ -134,7 +150,7 @@ Popup {
         RowLayout {
             Heading { text: "消息类型"; Layout.fillWidth: true }
             Caption { text: "我"; Layout.preferredWidth: 65; horizontalAlignment: Text.AlignRight }
-            Caption { text: "对方"; Layout.preferredWidth: 65; horizontalAlignment: Text.AlignRight }
+            Caption { text: dialog.peerLabel; Layout.preferredWidth: 65; horizontalAlignment: Text.AlignRight }
             Caption { visible: dialog.incomplete; text: "未知"; Layout.preferredWidth: 65; horizontalAlignment: Text.AlignRight }
             Caption { text: "合计占比"; Layout.preferredWidth: 84; horizontalAlignment: Text.AlignRight }
         }
@@ -146,16 +162,16 @@ Popup {
                 readonly property real share: modelData.total / dialog.stats.total
                 Layout.fillWidth: true
                 spacing: 5
-                UiText { text: modelData.label; Layout.preferredWidth: 68 }
+                UiText { text: typeRow.modelData.label; Layout.preferredWidth: 68 }
                 Item {
                     Layout.fillWidth: true
                     implicitHeight: 10
                     SplitBar { width: parent.width * typeRow.share; mine: typeRow.modelData.me; peer: typeRow.modelData.peer; unknown: typeRow.modelData.unknown; height: 10 }
                 }
-                UiText { text: modelData.me; Layout.preferredWidth: 65; horizontalAlignment: Text.AlignRight }
-                UiText { text: modelData.peer; Layout.preferredWidth: 65; horizontalAlignment: Text.AlignRight }
-                UiText { visible: dialog.incomplete; text: modelData.unknown; Layout.preferredWidth: 65; horizontalAlignment: Text.AlignRight }
-                UiText { text: dialog.pct(modelData.total, dialog.stats.total); Layout.preferredWidth: 84; horizontalAlignment: Text.AlignRight }
+                UiText { text: typeRow.modelData.me; Layout.preferredWidth: 65; horizontalAlignment: Text.AlignRight }
+                UiText { text: typeRow.modelData.peer; Layout.preferredWidth: 65; horizontalAlignment: Text.AlignRight }
+                UiText { visible: dialog.incomplete; text: typeRow.modelData.unknown; Layout.preferredWidth: 65; horizontalAlignment: Text.AlignRight }
+                UiText { text: dialog.pct(typeRow.modelData.total, dialog.stats.total); Layout.preferredWidth: 84; horizontalAlignment: Text.AlignRight }
             }
         }
     }
@@ -165,7 +181,7 @@ Popup {
             spacing: dialog.compact ? 9 : 16
             RowLayout {
                 Layout.fillWidth: true
-                Stat { label: dialog.analysis.range ? "记录跨度" : "首条记录至今"; value: dialog.stats.span + " 天" }
+                Stat { label: dialog.group ? "发言人数" : dialog.analysis.range ? "记录跨度" : "首条记录至今"; value: dialog.group ? dialog.stats.speakers + " 人" : dialog.stats.span + " 天" }
                 Stat { label: "消息总数"; value: String(dialog.stats.total) }
                 Stat { label: "活跃天数"; value: dialog.stats.active + " 天" }
                 Stat { label: "最长连续聊天"; value: dialog.stats.streak + " 天" }
@@ -175,13 +191,14 @@ Popup {
                 visible: !dialog.unidentified
                 PairLabel {
                     leftText: "我   " + dialog.stats.me + " 条   " + dialog.pct(dialog.stats.me, dialog.stats.total)
-                    rightText: "对方   " + dialog.stats.peer + " 条   " + dialog.pct(dialog.stats.peer, dialog.stats.total)
+                    rightText: dialog.peerLabel + "   " + dialog.stats.peer + " 条   " + dialog.pct(dialog.stats.peer, dialog.stats.total)
                 }
                 SplitBar { Layout.fillWidth: true; mine: dialog.stats.me ?? 0; peer: dialog.stats.peer ?? 0; unknown: dialog.stats.unknown ?? 0 }
             }
             Rule {}
             ActivityPlot {
                 Layout.fillWidth: true
+                peerLabel: dialog.peerLabel
                 totalsOnly: dialog.incomplete
                 readonly property bool byDay: (dialog.stats.monthly?.length ?? 0) < 3
                 title: byDay ? "每日消息数" : "每月消息数"
@@ -194,6 +211,7 @@ Popup {
                 title: "24 小时分布 · 最活跃时段 " + dialog.stats.hottest + ":00–" + dialog.stats.hottest + ":59"
                 points: dialog.stats.hours ?? []
                 mode: "hours"
+                peerLabel: dialog.peerLabel
                 totalsOnly: dialog.incomplete
                 plotHeight: dialog.compact ? 106 : 158
             }
@@ -216,9 +234,16 @@ Popup {
             ActivityPlot {
                 Layout.fillWidth: true
                 title: "聊天频率"
+                peerLabel: dialog.peerLabel
                 totalsOnly: dialog.incomplete
                 points: dialog.stats[["daily", "weekly", "monthly", "yearly"][dialog.period]] ?? []
-                plotHeight: dialog.compact ? 136 : 192
+                plotHeight: dialog.group ? (dialog.compact ? 104 : 124) : (dialog.compact ? 136 : 192)
+            }
+            ActivityPlot {
+                visible: dialog.group
+                Layout.fillWidth: true; totalsOnly: true; mode: "area"; totalLabel: "人数"
+                title: "每日发言人数 · 单日最多 " + (dialog.stats.peakSpeakers ?? 0) + " 人"
+                points: dialog.stats.dailySpeakers ?? []; plotHeight: dialog.compact ? 100 : 118
             }
             Rule {}
             RowLayout {
@@ -227,7 +252,7 @@ Popup {
                 Caption { text: "少" }
                 Repeater {
                     model: [Theme.heatmap0, Theme.heatmap1, Theme.heatmap2, Theme.heatmap3, Theme.heatmap4]
-                    delegate: Rectangle { implicitWidth: 11; implicitHeight: 11; radius: 2; color: modelData }
+                    delegate: Rectangle { required property color modelData; implicitWidth: 11; implicitHeight: 11; radius: 2; color: modelData }
                 }
                 Caption { text: "多" }
             }
@@ -248,7 +273,7 @@ Popup {
                         readonly property string weekday: row < 0 ? "" : "一二三四五六日"[row]
                         readonly property string description: "周" + weekday + "  " + hour + ":00–" + hour + ":59   " + amount + " 条"
                         width: Math.floor((grid.width - 72) / 25)
-                        height: dialog.compact ? 16 : 22
+                        height: dialog.compact || dialog.group ? 16 : 22
                         Accessible.name: header ? "" : description
                         Rectangle {
                             anchors.fill: parent
@@ -273,6 +298,167 @@ Popup {
                 }
             }
         }
+    }
+    Component {
+        id: groupMembers
+        ColumnLayout {
+            id: members
+            property int mode: 0
+            spacing: 12
+            RowLayout {
+                Switcher {
+                    options: ["发言排行", "活跃时段"]
+                    selected: members.mode
+                    onPicked: value => members.mode = value
+                }
+                Item { Layout.fillWidth: true }
+                Caption { text: "发言 " + dialog.stats.speakers + " 人   ·   单日最多 " + dialog.stats.peakSpeakers + " 人" }
+            }
+            InsightShare {
+                visible: members.mode === 0 && !!dialog.stats.listed
+                title: "名册成员参与度"; unit: "人"
+                labels: ["有发言", "未见发言"]
+                counts: [dialog.stats.participating ?? 0, (dialog.stats.listed ?? 0) - (dialog.stats.participating ?? 0)]
+                note: "按本地名册中的成员计算，历史发言人可能已不在名册中。"
+            }
+            Caption { visible: !dialog.stats.listed && members.mode === 0; text: "没有本地群名册，仅统计可识别的发言人，无法计算全群参与率。" }
+            Rule {}
+            Caption { visible: !dialog.stats.speakers; text: "这段时间没有可识别的发言人。" }
+            InsightRanks {
+                visible: members.mode === 0 && rows.length > 0; members: true
+                rows: dialog.stats.members ?? []; total: dialog.stats.total ?? 0
+                onChosen: entry => { dialog.detailTitle = entry.label + " 的发言"; dialog.analysis.showMember(entry.member) }
+            }
+            InsightMatrix { visible: members.mode === 1 && rows.length > 0; rows: dialog.stats.members ?? []; title: "成员 × 小时 · 消息数" }
+        }
+    }
+    Component {
+        id: groupRelations
+        ColumnLayout {
+            id: relations
+            property int mode: 0
+            spacing: 12
+            RowLayout {
+                Switcher {
+                    options: ["成员互动", "表情包排行"]
+                    selected: relations.mode
+                    onPicked: value => relations.mode = value
+                }
+                Item { Layout.fillWidth: true }
+                Caption { text: relations.mode ? "按可识别的表情标识合并 · 最多 30 个" : "同一消息对同一成员只计一次，优先计作引用。" }
+            }
+            Caption {
+                visible: !relations.mode; Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: "只统计能识别目标的引用和唯一匹配的 @ 文本，不根据发言先后推断回复。重名、缺失昵称等可能导致遗漏。"
+            }
+            Caption {
+                visible: dialog.analysis.linksBusy || !!dialog.analysis.linksError || !(relations.mode ? dialog.analysis.stickers : dialog.analysis.edges).length
+                text: dialog.analysis.linksError || (dialog.analysis.linksBusy ? "正在本地分析互动…" : relations.mode ? "没有可识别的表情包。" : "没有可确认的成员互动。")
+            }
+            Button { visible: !!dialog.analysis.linksError; text: "重试"; onClicked: dialog.analysis.loadLinks() }
+            GroupConnections {
+                visible: !relations.mode && edges.length > 0
+                edges: dialog.analysis.edges
+                onChosen: edge => { dialog.detailTitle = edge.source + " → " + edge.target; dialog.analysis.showKeyword(edge.lookup) }
+            }
+            Repeater {
+                model: relations.mode ? dialog.analysis.stickers : []
+                delegate: AbstractButton {
+                    id: sticker
+                    required property var modelData
+                    required property int index
+                    objectName: "stickerRow" + index
+                    text: modelData.label; Layout.fillWidth: true; implicitHeight: 46; padding: 4; hoverEnabled: true
+                    background: Rectangle { color: sticker.hovered || sticker.visualFocus ? Theme.hover : "transparent"; radius: 5 }
+                    onClicked: { dialog.detailTitle = text; dialog.analysis.showKeyword(modelData.lookup) }
+                    contentItem: RowLayout {
+                        spacing: 12
+                        Caption { text: sticker.index + 1; Layout.preferredWidth: 28 }
+                        Image {
+                            source: sticker.modelData.image; asynchronous: true; sourceSize: Qt.size(80, 80)
+                            Layout.preferredWidth: 38; Layout.preferredHeight: 38; fillMode: Image.PreserveAspectFit
+                            Glyph { anchors.centerIn: parent; visible: parent.status !== Image.Ready; name: "smile" }
+                        }
+                        UiText { text: sticker.text; Layout.preferredWidth: 185 }
+                        Item {
+                            Layout.fillWidth: true; implicitHeight: 9
+                            Rectangle { height: parent.height; width: parent.width * sticker.modelData.total / (dialog.analysis.stickers[0]?.total ?? 1); color: Theme.chartMe; radius: 2 }
+                        }
+                        UiText { text: sticker.modelData.total + " 次"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight }
+                        Glyph { name: "next"; size: 14 }
+                    }
+                }
+            }
+        }
+    }
+    Component {
+        id: accountOverview
+        ColumnLayout {
+            spacing: dialog.compact ? 10 : 16
+            RowLayout {
+                Stat { label: "消息总数"; value: String(dialog.stats.total) }
+                Stat { label: "活跃天数"; value: dialog.stats.active + " 天" }
+                Stat { label: "个人会话"; value: dialog.stats.contactCount + " 个" }
+                Stat { label: "群聊"; value: dialog.stats.groupCount + " 个" }
+            }
+            Rule {}
+            InsightShare {
+                title: "消息来源"; unit: "条"
+                labels: ["个人会话", "群聊", "其他会话"]
+                counts: [dialog.stats.direct ?? 0, dialog.stats.rooms ?? 0, dialog.stats.other ?? 0]
+                note: "已识别的公众号、文件传输助手和本人会话等归为其他，不参与联系人排行。"
+            }
+            Rule {}
+            ActivityPlot {
+                Layout.fillWidth: true; totalsOnly: true; mode: "bars"; totalLabel: "消息数"
+                title: "历年消息总量"; points: dialog.stats.yearly ?? []; plotHeight: dialog.compact ? 112 : 210
+            }
+        }
+    }
+    Component {
+        id: contactTrends
+        ColumnLayout {
+            spacing: 14
+            ActivityPlot { Layout.fillWidth: true; totalsOnly: true; totalLabel: "人数"; title: "每月活跃联系人"; points: dialog.stats.monthly ?? []; plotHeight: 128 }
+            ActivityPlot { Layout.fillWidth: true; totalsOnly: true; totalLabel: "人数"; title: "每月首次联系人数"; mode: "bars"; points: dialog.stats.newContacts ?? []; plotHeight: 116 }
+            Caption { text: "每月按个人会话去重。首次联系以全部本地记录中的首条有效消息为准，不代表添加好友的日期。" }
+            Rule {}
+            InsightMatrix { rows: dialog.stats.yearHours ?? []; title: "年份 × 小时 · 全部消息数" }
+        }
+    }
+    Component {
+        id: conversationRanks
+        ColumnLayout {
+            id: conversations
+            property int mode: 0
+            spacing: 12
+            RowLayout {
+                Switcher {
+                    options: ["联系人", "群聊", "久未联系"]
+                    selected: conversations.mode
+                    onPicked: value => conversations.mode = value
+                }
+                Item { Layout.fillWidth: true }
+                Caption { text: conversations.mode === 2 ? "截至 " + dialog.stats.until + "，至少 90 天无消息" : "按消息数排序 · 最多 20 个 · 占同类消息比例" }
+            }
+            Caption { visible: conversations.mode === 2; text: "仅列出所选区间内曾联系的个人会话，按最后联系日期从早到晚排列。" }
+            Caption { visible: !accountRanks.rows.length; text: "这段时间没有符合条件的会话。" }
+            InsightRanks {
+                id: accountRanks
+                visible: rows.length > 0; oldest: conversations.mode === 2
+                rows: [dialog.stats.contacts, dialog.stats.groups, dialog.stats.dormant][conversations.mode] ?? []
+                total: (conversations.mode === 1 ? dialog.stats.rooms : dialog.stats.direct) ?? 0
+                onChosen: entry => dialog.inspect(entry.id, dialog.analysis.range)
+            }
+        }
+    }
+    Component {
+        id: annualChange
+        ContactHistory { stats: dialog.stats; onInspect: (id, year) => dialog.inspect(id, year) }
+    }
+    Component {
+        id: geography
+        InsightRegions { stats: dialog.stats; group: dialog.group; compact: dialog.compact }
     }
     Component {
         id: interaction
@@ -328,7 +514,7 @@ Popup {
                                     color: replyRow.index ? Theme.chartPeer : Theme.chartMe
                                 }
                             }
-                            Caption { text: (index ? "对方  " : "我  ") + dialog.pct(parent.amount, parent.total); Layout.preferredWidth: 88; horizontalAlignment: Text.AlignRight }
+                            Caption { text: (replyRow.index ? "对方  " : "我  ") + dialog.pct(parent.amount, parent.total); Layout.preferredWidth: 88; horizontalAlignment: Text.AlignRight }
                         }
                     }
                 }
@@ -343,25 +529,121 @@ Popup {
         ColumnLayout {
             id: ranks
             property int mode: 0
-            readonly property var items: [dialog.analysis.words, dialog.analysis.emoji, dialog.analysis.phrases,
-                dialog.analysis.people, dialog.analysis.places][mode]
-            readonly property var hints: ["文字和回复正文 · 按出现次数排序", "含可识别的微信内置表情",
-                "出现至少两次的短句 · 忽略首尾标点", "按 @ 提及和常用称呼匹配，可能有遗漏或误判", "按常见地名和地址后缀匹配，可能有遗漏或误判"]
-            spacing: 14
+            property int pageNumber: 0
+            property bool containsMode: false
+            property int category: -1
+            readonly property string query: search.text.trim()
+            readonly property bool literal: mode === 0 && containsMode && !!query
+            readonly property var ranking: dialog.analysis.indexed ? dialog.analysis.wordPage(query, pageNumber)
+                : ({ rows: [], count: 0, page: 0, pages: 1 })
+            readonly property var groupRow: dialog.analysis.expressions[category] ?? null
+            readonly property var items: {
+                if (mode === 0) {
+                    if (!literal) return ranking.rows
+                    const hit = dialog.analysis.literalResult
+                    return hit.label === query ? [hit] : []
+                }
+                if (mode === 7) return groupRow ? groupRow.variants : dialog.analysis.expressions
+                return [dialog.analysis.topics, dialog.analysis.collocations, dialog.analysis.emoji,
+                    dialog.analysis.phrases, dialog.analysis.people, dialog.analysis.places][mode - 1]
+            }
+            readonly property var hints: [literal ? "按原文连续匹配计次，不参与分词排名。" : query ? "显示该词在所选时间内的完整排名。" : "按出现次数排序，连续笑声等常见重复表达合并计次。",
+                "按词频、消息覆盖和词语共现综合排序，条形长度表示实际出现次数。",
+                "在不同消息中反复出现的连续短语，可来自较长的句子。", "含可识别的微信内置表情。",
+                "至少两条消息重复使用的完整短句，忽略首尾标点。", "结合 @、本地称呼、词性和上下文筛选，不代表身份确认。",
+                "按常见地名和地址后缀匹配，可能有遗漏或误判。",
+                groupRow ? "按原表达分列，点选查看对应消息。" : "按常见说法归类，重叠时只计最长表达。点选查看明细。"]
+            readonly property int peak: items.reduce((max, row) => Math.max(max, row.total), 1)
+            function refreshSearch() {
+                delay.stop()
+                dialog.analysis.searchText("")
+                if (literal && dialog.analysis.indexed) delay.restart()
+            }
+            onQueryChanged: { pageNumber = 0; refreshSearch() }
+            onContainsModeChanged: refreshSearch()
+            onModeChanged: { category = -1; refreshSearch() }
+            Connections {
+                target: dialog.analysis
+                function onKeywordsChanged() {
+                    ranks.category = -1
+                    ranks.pageNumber = 0
+                    ranks.refreshSearch()
+                }
+            }
+            Timer {
+                id: delay
+                interval: 300
+                onTriggered: if (ranks.literal) dialog.analysis.searchText(ranks.query)
+            }
+            spacing: 12
             TypeRows {}
             Rule {}
+            Switcher {
+                objectName: "contentRankingOptions"
+                options: ["高频词", "热门话题", "常用短语", "常用 Emoji", "口头禅", "人名候选", "地点候选", "表达归类"]
+                selected: ranks.mode
+                onPicked: value => ranks.mode = value
+            }
             RowLayout {
+                visible: ranks.mode === 0 && dialog.analysis.indexed
+                Layout.fillWidth: true
+                spacing: 10
+                SearchBox {
+                    id: search
+                    objectName: "wordSearch"
+                    Layout.preferredWidth: 240
+                    Accessible.name: ranks.containsMode ? "搜索消息中的连续文字" : "搜索完整词语"
+                    placeholderText: text.length || preeditText.length ? "" : ranks.containsMode ? "搜索消息中的连续文字" : "搜索完整词语，如“我爱你”"
+                    onAccepted: if (ranks.literal) { delay.stop(); dialog.analysis.searchText(ranks.query) }
+                }
                 Switcher {
-                    options: ["高频词", "常用 Emoji", "口头禅", "人名候选", "地点候选"]
-                    selected: ranks.mode
-                    onPicked: value => ranks.mode = value
+                    options: ["精确匹配", "原文包含"]
+                    keyPrefix: "wordMatch"
+                    selected: ranks.containsMode ? 1 : 0
+                    onPicked: value => ranks.containsMode = value === 1
                 }
                 Item { Layout.fillWidth: true }
-                Caption { text: ranks.hints[ranks.mode]; Layout.fillWidth: true; horizontalAlignment: Text.AlignRight }
+                Caption {
+                    visible: !ranks.literal
+                    text: "共 " + ranks.ranking.count + " 个词"
+                }
+                RowLayout {
+                    visible: !ranks.query && ranks.ranking.pages > 1
+                    IconButton {
+                        glyph: "next"; rotation: 180; hint: "上一页"; enabled: ranks.ranking.page > 0
+                        onClicked: ranks.pageNumber = ranks.ranking.page - 1
+                    }
+                    UiText { text: (ranks.ranking.page + 1) + " / " + ranks.ranking.pages }
+                    IconButton {
+                        objectName: "wordNext"
+                        glyph: "next"; hint: "下一页"; enabled: ranks.ranking.page + 1 < ranks.ranking.pages
+                        onClicked: ranks.pageNumber = ranks.ranking.page + 1
+                    }
+                }
             }
-            Caption {
+            RowLayout {
+                visible: ranks.mode === 7 && !!ranks.groupRow
+                Layout.fillWidth: true
+                IconButton { objectName: "expressionBack"; glyph: "next"; rotation: 180; hint: "返回表达归类"; onClicked: ranks.category = -1 }
+                Heading { text: ranks.groupRow?.label ?? "" }
+                Caption { text: (ranks.groupRow?.total ?? 0) + " 次"; Layout.fillWidth: true }
+                Button {
+                    objectName: "expressionMessages"
+                    text: "查看全部原文"
+                    onClicked: {
+                        dialog.detailTitle = ranks.groupRow.label
+                        dialog.analysis.showKeyword(ranks.groupRow.lookup)
+                    }
+                }
+            }
+            RowLayout {
                 visible: !ranks.items.length && !dialog.analysis.keywordError
-                text: dialog.analysis.keywordsBusy ? "正在本地分析内容…" : "这段时间没有符合条件的记录"
+                Caption {
+                    text: dialog.analysis.keywordsBusy ? "正在本地分析内容…"
+                        : ranks.literal ? (delay.running || dialog.analysis.searching ? "正在查找原文…" : dialog.analysis.searchError || "没有包含这段文字的消息")
+                        : ranks.mode === 0 && ranks.query ? "没有匹配的独立词，可切换到“原文包含”查找。" : "这段时间没有符合条件的记录"
+                }
+                Button { visible: ranks.literal && !!dialog.analysis.searchError; text: "重试"; onClicked: ranks.refreshSearch() }
             }
             RowLayout {
                 visible: !!dialog.analysis.keywordError
@@ -370,11 +652,15 @@ Popup {
             }
             RowLayout {
                 visible: !!ranks.items.length
-                Caption { text: "前 " + ranks.items.length + " 名"; Layout.fillWidth: true }
+                Caption {
+                    Layout.fillWidth: true
+                    text: ranks.hints[ranks.mode]
+                    wrapMode: Text.Wrap
+                }
                 Caption { text: "我"; Layout.preferredWidth: 68; horizontalAlignment: Text.AlignRight }
-                Caption { text: "对方"; Layout.preferredWidth: 68; horizontalAlignment: Text.AlignRight }
+                Caption { text: dialog.peerLabel; Layout.preferredWidth: 68; horizontalAlignment: Text.AlignRight }
                 Caption { visible: dialog.incomplete; text: "未知"; Layout.preferredWidth: 68; horizontalAlignment: Text.AlignRight }
-                Caption { text: "合计"; Layout.preferredWidth: 68; horizontalAlignment: Text.AlignRight }
+                Caption { text: "合计（次）"; Layout.preferredWidth: 68; horizontalAlignment: Text.AlignRight }
                 Item { implicitWidth: 24 }
             }
             ColumnLayout {
@@ -393,18 +679,26 @@ Popup {
                         text: modelData.label
                         background: Rectangle { radius: 4; color: word.hovered || word.visualFocus ? Theme.hover : "transparent" }
                         onClicked: {
+                            if (ranks.mode === 7 && !ranks.groupRow) {
+                                ranks.category = word.index
+                                return
+                            }
                             dialog.detailTitle = word.text
                             dialog.analysis.showKeyword(word.modelData.lookup)
                         }
                         contentItem: RowLayout {
-                            Caption { text: word.index + 1; Layout.preferredWidth: 32 }
-                            UiText { text: word.text; Layout.preferredWidth: 128; font.pixelSize: ranks.mode === 1 ? 18 : 13 }
+                            Caption { text: ranks.literal ? "—" : (word.modelData.rank ?? word.index + 1); Layout.preferredWidth: 52 }
+                            UiText {
+                                text: word.text; Layout.preferredWidth: 166; font.pixelSize: ranks.mode === 3 ? 18 : 13
+                                ToolTip.text: word.text
+                                ToolTip.visible: truncated && word.hovered
+                                ToolTip.delay: 300
+                            }
                             Item {
                                 Layout.fillWidth: true
                                 implicitHeight: 8
                                 SplitBar {
-                                    readonly property var first: ranks.items[0]
-                                    width: first ? parent.width * sum / first.total : 0
+                                    width: parent.width * sum / ranks.peak
                                     mine: word.modelData.me; peer: word.modelData.peer; unknown: word.modelData.unknown
                                 }
                             }
@@ -459,16 +753,19 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
-            Avatar { source: dialog.analysis.avatar; label: dialog.analysis.title.slice(0,1); size: 38 }
+            Avatar { source: dialog.analysis.avatar; label: dialog.analysis.title.slice(0,1); symbol: dialog.globalMode ? "activity" : dialog.group ? "people" : ""; size: 38 }
             ColumnLayout {
                 spacing: 3
                 Layout.fillWidth: true
                 UiText { text: dialog.analysis.title; font.pixelSize: 16; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                Caption { text: dialog.stats.total ? dialog.stats.from + " 至 " + dialog.stats.to : "聊天分析" }
+                Caption {
+                    text: (dialog.globalMode ? "当前账号" : dialog.group ? "群聊分析" : "聊天分析")
+                        + (dialog.stats.total ? "    " + dialog.stats.from + " 至 " + dialog.stats.to : "")
+                }
             }
             ComboBox {
                 id: rangeBox
-                objectName: "analysisRange"
+                objectName: dialog.globalMode ? "globalRange" : "analysisRange"
                 visible: !dialog.detailTitle
                 Layout.preferredWidth: 119
                 Layout.preferredHeight: 32
@@ -485,12 +782,12 @@ Popup {
             visible: !dialog.detailTitle
             spacing: 20
             Repeater {
-                model: ["概览", "聊天趋势", "互动习惯", "内容分析", "时光轴"]
+                model: dialog.tabs
                 delegate: AbstractButton {
                     id: nav
                     required property int index
                     required property string modelData
-                    objectName: "analysisTab" + index
+                    objectName: (dialog.globalMode ? "globalTab" : "analysisTab") + index
                     implicitHeight: 34
                     implicitWidth: contentItem.implicitWidth + 12
                     text: modelData
@@ -521,7 +818,7 @@ Popup {
             Layout.fillHeight: true
             Layout.minimumHeight: 0
             readonly property bool waiting: dialog.analysis.statsBusy
-            readonly property bool noDirection: dialog.unidentified && dialog.tab === 2
+            readonly property bool noDirection: dialog.noDirection
             UiText {
                 anchors.centerIn: parent
                 color: Theme.secondary
@@ -531,7 +828,7 @@ Popup {
             }
             Flickable {
                 id: scroll
-                objectName: "analysisScroll"
+                objectName: dialog.globalMode ? "globalScroll" : "analysisScroll"
                 visible: !parent.waiting && !parent.noDirection && !dialog.analysis.error && !!dialog.stats.total && !dialog.detailTitle
                 anchors.fill: parent
                 clip: true
@@ -542,13 +839,14 @@ Popup {
                 Loader {
                     id: page
                     width: scroll.width - 12
-                    active: !!dialog.stats.total && dialog.visible && !(dialog.unidentified && dialog.tab === 2)
-                    sourceComponent: [overview, trends, interaction, contentPage, timeline][dialog.tab]
+                    active: !!dialog.stats.total && dialog.visible && !dialog.noDirection
+                    sourceComponent: dialog.globalMode ? [accountOverview, contactTrends, conversationRanks, annualChange, geography][dialog.tab]
+                        : [overview, trends, dialog.group ? groupMembers : interaction, contentPage, timeline, groupRelations, geography][dialog.tab]
                 }
             }
             ListView {
                 id: details
-                objectName: "analysisDetails"
+                objectName: dialog.globalMode ? "globalDetails" : "analysisDetails"
                 visible: !!dialog.detailTitle
                 anchors.fill: parent
                 clip: true
@@ -557,13 +855,14 @@ Popup {
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
                 delegate: Rectangle {
+                    id: detailRow
                     required property var detail
                     width: ListView.view.width - 12
                     height: detailBody.implicitHeight + 43
                     color: detail.focus ? Theme.selected : Theme.field
                     radius: 5
-                    Caption { x: 12; y: 7; text: detail.sender + "    " + detail.time }
-                    UiText { id: detailBody; x: 12; y: 29; width: parent.width - 24; text: detail.text; wrapMode: Text.Wrap; elide: Text.ElideNone }
+                    Caption { x: 12; y: 7; width: parent.width - 24; text: detailRow.detail.sender + "    " + detailRow.detail.time }
+                    UiText { id: detailBody; x: 12; y: 29; width: parent.width - 24; text: detailRow.detail.text; wrapMode: Text.Wrap; elide: Text.ElideNone }
                 }
                 footer: Row {
                     spacing: 12
@@ -580,8 +879,11 @@ Popup {
         }
         Caption {
             visible: !dialog.detailTitle && !!dialog.stats.total
-            text: "按本地时间统计，排除系统消息和无有效日期的记录。" + (dialog.incomplete
-                ? "其中 " + dialog.stats.unknown + " 条发送方未知，计入总量，不归入双方。" : "")
+            Layout.fillWidth: true
+            text: dialog.globalMode ? "统计当前账号已加载的全部会话，不受搜索影响。按本地日期计算，排除系统消息和无效日期。"
+                : "按本地时间统计，排除系统消息和无有效日期的记录。" + (dialog.incomplete
+                  ? "其中 " + dialog.stats.unknown + " 条收发方向未知，不区分收发。" : "")
+                  + (dialog.group && dialog.stats.unidentified ? "有 " + dialog.stats.unidentified + " 条无法识别成员，不计入成员排行。" : "")
         }
     }
 }

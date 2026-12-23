@@ -207,6 +207,7 @@ Item {
         id: conversationMenu
         property string targetId: ""
         property string targetTitle: ""
+        property bool group: false
         padding: 4
         background: Rectangle {
             implicitWidth: 176
@@ -242,7 +243,7 @@ Item {
         MenuItem {
             id: analysisMenuItem
             objectName: "chatAnalysisAction"
-            text: "聊天分析"
+            text: conversationMenu.group ? "群聊分析" : "聊天分析"
             implicitHeight: 34
             leftPadding: 10
             contentItem: UiText { text: analysisMenuItem.text }
@@ -251,6 +252,16 @@ Item {
                 if (root.messageController.openAnalysis(conversationMenu.targetId))
                     analysisDialog.open()
             }
+        }
+    }
+
+    ChatAnalysisDialog {
+        id: globalDialog
+        objectName: "globalAnalysisDialog"
+        globalMode: true
+        analysis: root.messageController.globalAnalysis
+        onInspect: (conversationId, range) => {
+            if (root.messageController.openAnalysis(conversationId, range)) analysisDialog.open()
         }
     }
 
@@ -491,6 +502,13 @@ Item {
                     spacing: 8
                     UiText { text: "消息"; font.pixelSize: 18; font.weight: Font.DemiBold }
                     UiText { text: root.conversationCount ? root.conversationCount + " 个会话" : ""; font.pixelSize: 12; color: Theme.muted; Layout.fillWidth: true }
+                    IconButton {
+                        objectName: "globalAnalysisAction"
+                        glyph: "activity"
+                        hint: "全局聊天分析"
+                        enabled: !root.working && root.conversationCount > 0
+                        onClicked: if (root.messageController.openGlobalAnalysis()) globalDialog.open()
+                    }
                     IconButton { glyph: "sync"; hint: "刷新消息"; enabled: !root.working && root.hasDiscoveredDatabases; onClicked: root.refreshMessages() }
                 }
                 SearchBox {
@@ -531,8 +549,7 @@ Item {
                         TapHandler {
                             acceptedButtons: Qt.RightButton
                             onTapped: (eventPoint) => {
-                                if (model.group)
-                                    return
+                                conversationMenu.group = model.group
                                 conversationMenu.targetId = model.conversationId
                                 conversationMenu.targetTitle = model.title
                                 const point = conversation.mapToItem(root, eventPoint.position.x, eventPoint.position.y)

@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -6,12 +7,14 @@ ColumnLayout {
     id: plot
     required property var points
     required property string title
-    property string mode: "line" // line, hours, share or duration
+    property string mode: "line" // line, area, bars, hours, share or duration
+    property string peerLabel: "对方"
+    property string totalLabel: "合计"
     property int plotHeight: 172
     property bool table: false
     property bool totalsOnly: false
     readonly property int n: points.length
-    readonly property bool bars: mode === "hours" || mode === "share"
+    readonly property bool bars: mode === "hours" || mode === "share" || mode === "bars"
     readonly property real ceiling: {
         if (mode === "share") return 100
         let peak = 1
@@ -38,13 +41,13 @@ ColumnLayout {
         Row {
             spacing: 6
             Rectangle { width: 9; height: 9; radius: 5; color: Theme.chartMe; anchors.verticalCenter: parent.verticalCenter }
-            UiText { text: plot.totalsOnly ? "合计" : "我"; font.pixelSize: 12; color: Theme.secondary }
+            UiText { text: plot.totalsOnly ? plot.totalLabel : "我"; font.pixelSize: 12; color: Theme.secondary }
         }
         Row {
             visible: !plot.totalsOnly
             spacing: 6
             Rectangle { width: 9; height: 9; radius: 1; color: Theme.chartPeer; anchors.verticalCenter: parent.verticalCenter }
-            UiText { text: "对方"; font.pixelSize: 12; color: Theme.secondary }
+            UiText { text: plot.peerLabel; font.pixelSize: 12; color: Theme.secondary }
         }
         AbstractButton {
             id: toggle
@@ -149,6 +152,10 @@ ColumnLayout {
                         gap = false
                     }
                     ctx.stroke()
+                    if (plot.mode === "area" && n > 1) {
+                        ctx.lineTo(xpos(n - 1), 4 + h); ctx.lineTo(xpos(0), 4 + h); ctx.closePath()
+                        ctx.globalAlpha = 0.18; ctx.fill(); ctx.globalAlpha = 1
+                    }
                 }
             }
             HoverHandler { id: hover }
@@ -175,8 +182,8 @@ ColumnLayout {
                     anchors.centerIn: parent
                     spacing: 3
                     UiText { text: tooltip.point?.label ?? ""; font.weight: Font.DemiBold }
-                    UiText { text: tooltip.point ? (plot.totalsOnly ? "合计    " : "我    ") + plot.description(tooltip.point, true) : ""; font.pixelSize: 12 }
-                    UiText { visible: !plot.totalsOnly; text: tooltip.point ? "对方    " + plot.description(tooltip.point, false) : ""; font.pixelSize: 12 }
+                    UiText { text: tooltip.point ? (plot.totalsOnly ? plot.totalLabel + "    " : "我    ") + plot.description(tooltip.point, true) : ""; font.pixelSize: 12 }
+                    UiText { visible: !plot.totalsOnly; text: tooltip.point ? plot.peerLabel + "    " + plot.description(tooltip.point, false) : ""; font.pixelSize: 12 }
                 }
             }
         }
@@ -186,8 +193,8 @@ ColumnLayout {
                 required property int index
                 readonly property int pointIndex: plot.mode === "hours" ? index * 3 : labels.count < 2 ? 0 : Math.round(index * (plot.n - 1) / (labels.count - 1))
                 text: plot.points[pointIndex]?.label ?? ""
-                x: Math.min(parent.width - width, Math.max(0, chart.x + chart.xpos(pointIndex) - width / 2))
-                anchors.bottom: parent.bottom
+                x: Math.min(graphArea.width - width, Math.max(0, chart.x + chart.xpos(pointIndex) - width / 2))
+                anchors.bottom: graphArea.bottom
                 font.pixelSize: 11; color: Theme.muted
             }
             id: labels
@@ -202,11 +209,12 @@ ColumnLayout {
         model: visible ? plot.points : []
         ScrollBar.vertical: ScrollBar {}
         delegate: RowLayout {
+            id: tableRow
             required property var modelData
             width: ListView.view.width - 14; height: 30
-            UiText { text: modelData.label; Layout.preferredWidth: 130; color: Theme.secondary }
-            UiText { text: (plot.totalsOnly ? "合计    " : "我    ") + plot.description(modelData, true); Layout.fillWidth: true }
-            UiText { visible: !plot.totalsOnly; text: "对方    " + plot.description(modelData, false); Layout.fillWidth: true }
+            UiText { text: tableRow.modelData.label; Layout.preferredWidth: 130; color: Theme.secondary }
+            UiText { text: (plot.totalsOnly ? plot.totalLabel + "    " : "我    ") + plot.description(tableRow.modelData, true); Layout.fillWidth: true }
+            UiText { visible: !plot.totalsOnly; text: plot.peerLabel + "    " + plot.description(tableRow.modelData, false); Layout.fillWidth: true }
         }
     }
 }
