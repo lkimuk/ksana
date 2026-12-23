@@ -3,6 +3,7 @@
 #include "controller/MessageController.h"
 #include "controller/MomentController.h"
 #include "core/AppInitializer.h"
+#include "service/ChatTokenizer.h"
 
 #include <QBuffer>
 #include <QClipboard>
@@ -65,7 +66,11 @@ private:
         QCOMPARE(team.fileName(), "team_image.png");
         QCOMPARE(alice.fileName(), "alice_image.png");
         QCOMPARE(messages->selectedConversationAvatarUrl(), team);
-        QVERIFY(!messages->openAnalysis("team@chatroom"));
+        QVERIFY(messages->openAnalysis("team@chatroom"));
+        QTRY_VERIFY(!messages->analysis()->busy());
+        QCOMPARE(messages->analysis()->stats().value("speakers").toInt(), 3);
+        QCOMPARE(messages->analysis()->stats().value("me").toInt(), 1);
+        messages->analysis()->clear();
         QVERIFY(!messages->openAnalysis("missing"));
         auto* thread = messages->threadMessageModel();
         const auto senderAvatar = [thread](int row) {
@@ -352,6 +357,11 @@ private:
         QCOMPARE(messages->exportedCount(), 236);
         QCOMPARE(messages->conversationCount(), 2);
         QCOMPARE(messages->selectedConversationMessageCount(), 235);
+        QVERIFY(messages->openGlobalAnalysis());
+        QTRY_VERIFY(!messages->globalAnalysis()->busy());
+        QCOMPARE(messages->globalAnalysis()->stats().value("total").toInt(), 236);
+        QCOMPARE(messages->globalAnalysis()->stats().value("contacts").toList().first().toMap().value("total").toInt(), 235);
+        messages->globalAnalysis()->clear();
         QCOMPARE(messages->conversationModel()->entries().first().messageCount, 235);
         auto* model = messages->threadMessageModel();
         auto* view = window->findChild<QQuickItem*>("messageThread");
@@ -437,7 +447,9 @@ private:
         QString sql = "BEGIN;CREATE TABLE Msg_0(strTalker TEXT,createTime INTEGER,isSend INTEGER,type INTEGER,content TEXT);";
         const auto today = QDate::currentDate();
         int count = 0, wordCount = 0;
-        const QStringList phrases{"周末一起去公园散步[微笑]", "下班去喝咖啡", "公园的樱花开了", "记得带相机", "晚安🤦", "咖啡 咖啡", "公园见！", "小李去杭州了"};
+        const QStringList phrases{"周末一起去公园散步[微笑]", "下班去喝咖啡", "公园的樱花开了", "记得带相机", "晚安🤦", "咖啡 咖啡", "公园见！", "小李去杭州了",
+            "下班后去吃海底捞", "周五去看演唱会", "明天去看电影吧", "周末去咖啡馆", "路上注意安全", "哈哈哈哈哈哈", "打羽毛球吗", "人民广场地铁站见"};
+        const QStringList expressions{"我爱你", "我也爱你", "我很爱你", "爱你呀", "爱你", "想你了", "宝贝", "好开心", "抱抱", "我爱你"};
         for (int i = 0; i < 420; ++i) {
             if ((i % 11) < 4 || (i > 125 && i < 156)) continue;
             const auto date = today.addDays(i - 420);
@@ -446,7 +458,9 @@ private:
             for (int j = 0; j < length; ++j) {
                 const int kind = j % 9 == 3 ? 3 : j % 11 == 4 ? 47 : j == 5 ? 34 : 1;
                 const int mine = (i + j) % (i % 4 + 3) < 2;
-                const auto text = kind == 1 ? phrases[(i + j) % phrases.size()] : QString{};
+                auto text = kind == 1 ? phrases[(i + j) % phrases.size()] : QString{};
+                if (kind == 1 && j == 0) text += "，" + expressions[i % expressions.size()];
+                if (kind == 1 && j == 1 && i % 7 == 0) text += "，明天带上水杯、雨伞、背包、手套和帽子";
                 if (text.contains("公园")) ++wordCount;
                 const qint64 at = QDateTime(date, QTime(hour, 0)).toSecsSinceEpoch() + j * (15 + i % 300);
                 sql += QStringLiteral("INSERT INTO Msg_0 VALUES('小林',%1,%2,%3,'%4');").arg(at).arg(mine).arg(kind).arg(text);
@@ -518,10 +532,61 @@ private:
                 QVERIFY(!report->phrases().isEmpty());
                 QCOMPARE(report->people().value(0).toMap().value("label").toString(), "小李");
                 QCOMPARE(report->places().value(0).toMap().value("label").toString(), "杭州");
-                for (int mode : {1, 2, 3, 4, 0}) {
+                auto* search = visibleItem(window->contentItem(), "wordSearch");
+                QVERIFY(search);
+                QVERIFY(report->wordPage({}, 0).value("pages").toInt() >= 2);
+                click("wordNext");
+                QTRY_VERIFY(visibleItem(window->contentItem(), "keyword0"));
+                QTRY_COMPARE(visibleItem(window->contentItem(), "keyword0")->property("text").toString(),
+                    report->wordPage({}, 1).value("rows").toList().first().toMap().value("label").toString());
+                search->setProperty("text", "我爱你");
+                QTRY_VERIFY(visibleItem(window->contentItem(), "keyword0"));
+                shot("exact");
+                click("keyword0");
+                QTRY_VERIFY(!report->busy() && !report->details().isEmpty());
+                const int exactCount = report->matches();
+                QCOMPARE(exactCount, 49);
+                QVERIFY(report->details().first().toMap().value("text").toString().contains("我爱你"));
+                QVERIFY(QMetaObject::invokeMethod(dialog, "back"));
+                click("wordMatch1");
+                search->setProperty("text", "爱你");
+                QTRY_COMPARE(report->literalResult().value("total").toInt(), 150);
+                QCOMPARE(report->literalResult().value("me").toInt(), 87);
+                QCOMPARE(report->literalResult().value("peer").toInt(), 63);
+                shot("contains");
+                click("keyword0");
+                QTRY_VERIFY(!report->busy() && report->matches() > exactCount);
+                QVERIFY(QMetaObject::invokeMethod(dialog, "back"));
+                search->setProperty("text", "");
+                click("wordMatch0");
+                click("analysisChoice7");
+                shot("expressions");
+                click("keyword0");
+                QTRY_VERIFY(visibleItem(window->contentItem(), "expressionMessages"));
+                shot("variants");
+                click("keyword0");
+                QTRY_VERIFY(!report->busy() && !report->details().isEmpty());
+                const auto variantMessages = report->matches();
+                QCOMPARE(variantMessages, exactCount);
+                QVERIFY(QMetaObject::invokeMethod(dialog, "back"));
+                click("expressionMessages");
+                QTRY_VERIFY(!report->busy() && report->matches() > variantMessages);
+                QVERIFY(QMetaObject::invokeMethod(dialog, "back"));
+                click("expressionBack");
+                for (int mode : {1, 2, 3, 4, 5, 6, 0}) {
                     click(QStringLiteral("analysisChoice%1").arg(mode));
                     QTest::qWait(30);
-                    if (mode == 4) {
+                    if (mode == 1 || mode == 2) {
+                        const auto rows = mode == 1 ? report->topics() : report->collocations();
+                        QVERIFY(!rows.isEmpty());
+                        shot(mode == 1 ? "topics" : "collocations");
+                        click("keyword0");
+                        QTRY_VERIFY(!report->busy() && !report->details().isEmpty());
+                        const auto label = rows.first().toMap().value("label").toString();
+                        QVERIFY(report->details().first().toMap().value("text").toString().contains(label));
+                        QVERIFY(QMetaObject::invokeMethod(dialog, "back"));
+                    }
+                    if (mode == 6) {
                         click("keyword0");
                         QTRY_VERIFY(!report->busy() && !report->details().isEmpty());
                         QVERIFY(report->details().first().toMap().value("text").toString().contains("杭州"));
@@ -593,9 +658,28 @@ private:
         QTRY_VERIFY(!report->busy());
         QVERIFY(report->stats().value("total").toInt() < count);
         QTRY_VERIFY(report->indexed() && !report->words().isEmpty());
+        const auto previousTopics = report->topics();
+        click("analysisChoice1");
+        shot("compact-topics");
+        auto* lastOption = visibleItem(window->contentItem(), "analysisChoice7");
+        QVERIFY(lastOption && lastOption->mapToItem(scroll, QPointF(lastOption->width(), 0)).x() <= scroll->width());
+        report->searchText("咖啡");
+        report->searchText("公园");
+        QTRY_COMPARE(report->literalResult().value("label").toString(), "公园");
+        report->searchText("咖啡");
         report->setRange(1990);
         QTRY_VERIFY(!report->busy());
+        QVERIFY(report->literalResult().isEmpty());
         QCOMPARE(report->stats().value("total").toInt(), 0);
+        QVERIFY(report->topics().isEmpty() && report->collocations().isEmpty());
+        // A completed range is cached in memory, even if the source is temporarily unavailable.
+        const auto moved = path + ".cached";
+        QVERIFY(QFile::rename(path, moved));
+        report->setRange(-3);
+        QTRY_VERIFY(!report->busy());
+        QVERIFY(QFile::rename(moved, path));
+        QVERIFY(report->indexed() && report->keywordError().isEmpty());
+        QCOMPARE(report->topics(), previousTopics);
         QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
         QTRY_VERIFY(report->stats().isEmpty());
         QVERIFY(messages->openAnalysis("unknown"));
@@ -628,7 +712,409 @@ private:
         window->resize(980, 620);
     }
 
+    void checkInsights(MessageController* messages, QQuickWindow* window, const QString& path)
+    {
+        sqlite3* db = nullptr;
+        QCOMPARE(sqlite3_open(path.toUtf8().constData(), &db), SQLITE_OK);
+        const auto today = QDate::currentDate();
+        const int year = today.year();
+        const qint64 now = today.startOfDay().toSecsSinceEpoch();
+        QString sql = QStringLiteral(
+            "BEGIN;CREATE TABLE contact(id INTEGER,username TEXT,nick_name TEXT,remark TEXT,province TEXT,city TEXT);"
+            "CREATE TABLE chat_room(id INTEGER,username TEXT,owner TEXT,ext_buffer BLOB);"
+            "CREATE TABLE chatroom_member(room_id INTEGER,member_id INTEGER);"
+            "INSERT INTO contact VALUES(1,'hike@chatroom','周末徒步队','','',''),(2,'me','小周','','上海市','上海'),"
+            "(3,'a','小林','','浙江省','杭州'),(4,'b','阿宁','','广东','深圳'),(5,'c','小乔','','北京','北京'),"
+            "(6,'d','小乔','','四川','成都'),(7,'e','晓雨','','浙江','宁波'),(8,'f','小满','','',''),"
+            "(9,'g','阿泽','','湖北','武汉'),(10,'h','佳佳','','江苏','苏州');"
+            "INSERT INTO chat_room VALUES(1,'hike@chatroom','me',NULL);"
+            "INSERT INTO chatroom_member VALUES(1,2),(1,3),(1,4),(1,5),(1,6),(1,7),(1,8),(1,9);"
+            "CREATE TABLE Msg_0(strTalker TEXT,strSender TEXT,createTime INTEGER,type INTEGER,content TEXT,isSend INTEGER);"
+            "INSERT INTO Msg_0 VALUES('hike@chatroom','me',%1+20,1,'@小林 @小林 周末出发',1),"
+            "('hike@chatroom','a',%1+30,49,'<msg><appmsg><type>57</type><title>@阿宁 周末见</title><refermsg>"
+            "<fromusr>hike@chatroom</fromusr><chatusr>b</chatusr><displayname>阿宁</displayname></refermsg></appmsg></msg>',0),"
+            "('hike@chatroom','a',%1+40,1,'@阿宁 周末见',NULL),('hike@chatroom','b',%1+50,1,'@小乔 同名不计 @阿宁',0),"
+            "('hike@chatroom','b',%1+60,1,'@小周 好',0),('hike@chatroom','',%1+70,1,'@阿宁 未知',NULL),"
+            "('hike@chatroom','e',%1+80,47,'<emoji md5=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" caption=\"出发\"/>',0),"
+            "('hike@chatroom','a',%1+90,47,'<emoji md5=\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"/>',0),"
+            "('hike@chatroom','h',%1+110,1,'@晓雨 好',0),('hike@chatroom','me',%1+120,10000,'系统',1),"
+            "('hike@chatroom','me',0,1,'无时间',1),('gh_notice','',%1+15,1,'通知',0),"
+            "('filehelper','',%1+18,1,'附件',1),('me','',%1+19,1,'备忘',1),('a','',%1+21,10002,'系统',0),"
+            "('a','',%1+86400,1,'明天',0),('a','',0,1,'无时间',0);").arg(now);
+        const QStringList names{"a", "b", "c", "d", "e", "f", "g", "h"};
+        for (int i = 0; i < 60; ++i) {
+            const auto at = today.addDays(-i - 1).startOfDay().addSecs((i * 7 % 22 + 1) * 3600).toSecsSinceEpoch();
+            for (int j = 0; j <= i % 5; ++j) {
+                sql += QStringLiteral("INSERT INTO Msg_0 VALUES('hike@chatroom','%1',%2,1,'周末爬山',0);")
+                    .arg(QStringList{"a", "b", "c", "e", "g"}[j]).arg(at + j);
+            }
+        }
+        int direct = 0;
+        for (int y = 0; y < 4; ++y) {
+            const auto date = QDate(year - 3 + y, 1, 1);
+            for (int i = 0; i < names.size(); ++i) {
+                if ((y == 0 && i == 7) || (y == 3 && i == 6)) continue;
+                const int count = (i * 7 + 5 * y) % 9 + 1;
+                for (int j = 0; j < count; ++j) {
+                    const auto at = date.startOfDay().addSecs((i + 9) * 3600 + j).toSecsSinceEpoch();
+                    sql += QStringLiteral("INSERT INTO Msg_0 VALUES('%1','',%2,1,'你好',0);").arg(names[i]).arg(at);
+                    ++direct;
+                }
+            }
+        }
+        sql += "COMMIT;";
+        const int rc = sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+        QCOMPARE(rc, SQLITE_OK);
+        messages->setMessageDbPath(path);
+        messages->setContactsDbPath(path);
+        messages->setSelfUsername("me");
+        messages->loadMessages();
+        QTRY_VERIFY(!messages->busy());
+        QCOMPARE(messages->conversationCount(), 12);
+        const auto click = [window](const QString& name, Qt::MouseButton button = Qt::LeftButton) {
+            QTRY_VERIFY2(visibleItem(window->contentItem(), name), qPrintable(name));
+            auto* item = visibleItem(window->contentItem(), name);
+            QTest::mouseClick(window, button, Qt::NoModifier, item->mapToScene(item->boundingRect().center()).toPoint());
+        };
+        const auto shot = [window](QString name) {
+            const auto folder = qEnvironmentVariable("KSANA_UI_TEST_SCREENSHOTS");
+            QTest::qWait(120);
+            if (!folder.isEmpty()) QVERIFY(window->grabWindow().save(QDir(folder).filePath(name + ".png")));
+        };
+        window->resize(1220, 780);
+        auto* dialog = window->findChild<QObject*>("chatAnalysisDialog");
+        auto* global = window->findChild<QObject*>("globalAnalysisDialog");
+        QVERIFY(dialog && global);
+        auto* group = messages->analysis();
+        auto* account = messages->globalAnalysis();
+        messages->filterConversations("徒步");
+        QTRY_COMPARE(messages->filteredConversations()->rowCount(), 1);
+        QTest::qWait(100);
+        click("chatConversation0", Qt::RightButton);
+        click("chatAnalysisAction");
+        QTRY_VERIFY(dialog->property("visible").toBool() && !group->busy());
+        QVERIFY(group->group());
+        const auto stats = group->stats();
+        QCOMPARE(stats.value("total").toInt(), 189);
+        QCOMPARE(stats.value("unidentified").toInt(), 1);
+        QCOMPARE(stats.value("unknown").toInt(), 1);
+        QCOMPARE(stats.value("listed").toInt(), 8);
+        QCOMPARE(stats.value("participating").toInt(), 6);
+        QCOMPARE(stats.value("speakers").toInt(), 7);
+        QCOMPARE(stats.value("peakSpeakers").toInt(), 5);
+        QCOMPARE(stats.value("dailySpeakers").toList().size(), 61);
+        QCOMPARE(stats.value("members").toList().first().toMap().value("total").toInt(), 63);
+        QCOMPARE(stats.value("provinces").toMap().value("浙江").toInt(), 2);
+        QCOMPARE(stats.value("noRegion").toInt(), 1);
+        shot("group-overview");
+        click("analysisTab1");
+        shot("group-trends");
+        click("analysisTab2");
+        shot("group-members");
+        click("insightRow0");
+        QTRY_COMPARE(group->details().size(), 50);
+        QCOMPARE(group->matches(), 63);
+        QCOMPARE(group->details().first().toMap().value("sender").toString(), "小林");
+        QVERIFY(QMetaObject::invokeMethod(dialog, "back"));
+        click("analysisChoice1");
+        shot("group-hours");
+        click("analysisTab3");
+        QTRY_VERIFY(group->indexed() && !group->words().isEmpty());
+        QVERIFY(!group->topics().isEmpty());
+        group->searchText("周末爬山");
+        QTRY_COMPARE(group->literalResult().value("peer").toInt(), 180);
+        QCOMPARE(group->people().first().toMap().value("label").toString(), "阿宁");
+        QCOMPARE(group->people().first().toMap().value("total").toInt(), 4);
+        click("analysisChoice1");
+        shot("group-topics");
+        click("keyword0");
+        QTRY_VERIFY(!group->busy() && !group->details().isEmpty());
+        const auto topTopic = group->topics().first().toMap().value("label").toString();
+        QVERIFY(group->details().first().toMap().value("text").toString().contains(topTopic));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "back"));
+        click("analysisTab5");
+        QTRY_VERIFY(!group->busy());
+        QCOMPARE(group->edges().size(), 4);
+        const auto top = group->edges().first().toMap();
+        QCOMPARE(top.value("source").toString(), "小林");
+        QCOMPARE(top.value("target").toString(), "阿宁");
+        QCOMPARE(top.value("quotes").toInt(), 1);
+        QCOMPARE(top.value("mentions").toInt(), 1);
+        QCOMPARE(group->stickers().size(), 1);
+        QCOMPARE(group->stickers().first().toMap().value("total").toInt(), 2);
+        QVERIFY(group->stickers().first().toMap().value("image").toUrl().isLocalFile());
+        shot("group-links");
+        click("interactionRow0");
+        QTRY_COMPARE(group->details().size(), 2);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "back"));
+        click("analysisChoice1");
+        shot("group-stickers");
+        click("stickerRow0");
+        QTRY_COMPARE(group->details().size(), 2);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "back"));
+        click("analysisTab6");
+        shot("group-regions");
+        group->setRange(year - 3);
+        QTRY_VERIFY(!group->busy());
+        QCOMPARE(group->stats().value("total").toInt(), 0);
+        QVERIFY(group->edges().isEmpty() && group->stickers().isEmpty());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(group->stats().isEmpty());
+        click("globalAnalysisAction");
+        QTRY_VERIFY(global->property("visible").toBool() && !account->busy());
+        const auto result = account->stats();
+        QCOMPARE(result.value("total").toInt(), direct + 189 + 3);
+        QCOMPARE(result.value("direct").toInt(), direct);
+        QCOMPARE(result.value("other").toInt(), 3);
+        QCOMPARE(result.value("rooms").toInt(), 189);
+        QCOMPARE(result.value("contactCount").toInt(), 8);
+        QCOMPARE(result.value("groupCount").toInt(), 1);
+        QCOMPARE(result.value("yearly").toList().size(), 4);
+        QCOMPARE(result.value("monthly").toList().first().toMap().value("total").toInt(), 7);
+        QCOMPARE(result.value("newContacts").toList().at(12).toMap().value("total").toInt(), 1);
+        QCOMPARE(result.value("flows").toList().size(), 3);
+        QCOMPARE(result.value("dormant").toList().first().toMap().value("id").toString(), "g");
+        shot("global-overview");
+        click("globalTab1");
+        shot("global-trends");
+        click("globalTab2");
+        shot("global-ranks");
+        click("analysisChoice1");
+        click("insightRow0");
+        QTRY_VERIFY(dialog->property("visible").toBool() && group->group() && !group->busy());
+        QCOMPARE(group->stats().value("total").toInt(), 189);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY(global->property("visible").toBool());
+        click("globalTab3");
+        shot("global-years");
+        const auto firstYear = result.value("rankings").toList().first().toMap().value("top").toList();
+        QCOMPARE(firstYear.first().toMap().value("id").toString(), "f");
+        QVERIFY(firstYear[3].toMap().value("label") != firstYear[4].toMap().value("label"));
+        int transitionCount = 0;
+        for (const auto& flow : result.value("flows").toList().last().toMap().value("links").toList()) {
+            transitionCount += flow.toMap().value("total").toInt();
+        }
+        QCOMPARE(transitionCount, 8);
+        click("annualContact0_0");
+        QTRY_VERIFY(dialog->property("visible").toBool() && !group->busy());
+        QCOMPARE(group->range(), year - 3);
+        QVERIFY(!group->group());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        click("globalTab4");
+        window->resize(980, 620);
+        shot("global-regions");
+        auto* map = visibleItem(window->contentItem(), "regionTiles");
+        QVERIFY(map && map->property("unit").toInt() >= 42);
+        auto* scroll = window->findChild<QQuickItem*>("globalScroll");
+        QVERIFY(scroll && scroll->property("contentHeight").toReal() <= scroll->height() + 1);
+        click("globalTab3");
+        account->setRange(-3);
+        account->setRange(year - 2);
+        QTRY_VERIFY(!account->busy());
+        QCOMPARE(account->stats().value("contactCount").toInt(), 8);
+        QCOMPARE(account->stats().value("newContacts").toList().first().toMap().value("total").toInt(), 1);
+        QCOMPARE(account->stats().value("flows").toList().size(), 0);
+        account->setRange(0);
+        messages->clear();
+        messages->filterConversations({});
+        messages->setContactsDbPath({});
+        QTRY_VERIFY(!global->property("visible").toBool());
+        QVERIFY(!account->busy() && account->stats().isEmpty());
+        QVERIFY(!messages->openGlobalAnalysis());
+    }
+
 private slots:
+    void keywordSemantics()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto path = temp.filePath("synthetic.sqlite");
+        sqlite3* db = nullptr;
+        QCOMPARE(sqlite3_open(path.toUtf8().constData(), &db), SQLITE_OK);
+        const auto today = QDate::currentDate();
+        const auto t = today.addDays(-1).startOfDay().toSecsSinceEpoch();
+        const auto sql = QStringLiteral(
+            "CREATE TABLE Msg_0(strTalker TEXT,createTime INTEGER,isSend INTEGER,type INTEGER,content TEXT);"
+            "INSERT INTO Msg_0 VALUES('demo',%1,1,1,'哈哈哈哈哈哈哈哈'),('demo',%1+1,0,1,'哈哈！哈哈'),"
+            "('demo',%1+2,NULL,1,'收到收到收到'),('demo',%1+3,1,1,'好的好的好的'),"
+            "('demo',%1+4,0,1,'下班后一起去吃海底捞火锅'),('demo',%1+5,1,1,'明天去北京大学图书馆'),"
+            "('demo',%1+6,0,1,'我在人民广场地铁站等你'),('demo',%1+7,1,1,'周五晚上去看演唱会'),"
+            "('demo',%1+8,1,1,'今晚去看电影吧'),('demo',%1+9,0,1,'下班后看电影'),"
+            "('demo',%1+10,0,1,'买了桂花米糕'),('demo',%1+11,1,1,'桂花米糕很好吃'),"
+            "('demo',%1+12,NULL,1,'还有桂花米糕吗'),('demo',%1+13,1,1,'喜欢桂花米糕！'),"
+            "('demo',%1+14,0,1,'咖啡 咖啡'),('demo',%1+15,0,1,'打游戏打游戏打游戏'),"
+            "('demo',%1+16,1,49,'<msg><appmsg><type>57</type><title>看电影</title><refermsg>"
+            "<content>隐蔽词</content></refermsg></appmsg></msg>'),('demo',%1+17,0,1,'吃，火锅'),"
+            "('demo',%1+18,1,1,'吃 火锅'),('demo',%1+19,1,1,'https://example.invalid/海底捞'),"
+            "('demo',%1+20,1,10000,'海底捞'),('demo',%1+21,1,1,'Hello你好HELLO'),"
+            "('other',%1+22,1,1,'桂花米糕'),('demo',%1-400*86400,1,1,'海底捞');").arg(t);
+        const int rc = sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+        QCOMPARE(rc, SQLITE_OK);
+        const ksana::core::chat_history archive({path.toStdString()}, {});
+        std::atomic_bool canceled{false};
+        const auto result = ksana::ui::indexKeywords(archive, "demo", -3, today, canceled);
+        const auto row = [](const QVariantList& rows, const QString& term) {
+            for (const auto& entry : rows) if (entry.toMap().value("label") == term) return entry.toMap();
+            return QVariantMap{};
+        };
+        for (const auto& term : {"海底捞", "演唱会", "人民广场", "地铁站", "收到", "好的"}) {
+            QCOMPARE(row(result.words, term).value("total").toInt(), 1);
+        }
+        // Both boundaries are reasonable, but never accept a truncated 图书 / 馆.
+        QVERIFY(result.positions.contains("word:北京大学图书馆") ||
+            (result.positions.contains("word:北京大学") && result.positions.contains("word:图书馆")));
+#ifdef KSANA_WITH_CPPJIEBA
+        const auto compoundWords = ksana::ui::segmentHan(u"去咖啡馆买电影票", canceled);
+        QVERIFY(compoundWords.contains("咖啡馆"));
+        QVERIFY(compoundWords.contains("电影票"));
+        QVERIFY(ksana::ui::segmentHan(u"小王子", canceled).contains("小王子"));
+#endif
+        const auto nickname = ksana::ui::segmentHan(u"小李去杭州了", canceled);
+        QVERIFY(nickname.contains("小李"));
+        QVERIFY(!nickname.contains("李去"));
+        QCOMPARE(row(result.words, "哈哈").value("total").toInt(), 3);
+        QCOMPARE(result.positions.value("word:哈哈").size(), 2);
+        QCOMPARE(row(result.words, "咖啡").value("total").toInt(), 2);
+        QCOMPARE(row(result.words, "hello").value("total").toInt(), 2);
+        QCOMPARE(result.positions.value("word:咖啡").size(), 1);
+        QVERIFY(!result.positions.contains("word:隐蔽词"));
+        QVERIFY(!result.positions.contains("topic:哈哈"));
+        QVERIFY(!result.positions.contains("collocation:打游戏"));
+        QVERIFY(!result.positions.contains("collocation:吃火锅"));
+        QCOMPARE(result.positions.value("collocation:看电影").size(), 3);
+        const auto learned = row(result.words, "桂花米糕");
+        QCOMPARE(learned.value("total").toInt(), 4);
+        QCOMPARE(learned.value("unknown").toInt(), 1);
+        QCOMPARE(result.positions.value("topic:桂花米糕").size(), 4);
+        QCOMPARE(ksana::ui::indexKeywords(archive, "other", 0, today, canceled).positions.count("word:桂花米糕"), 0);
+        canceled = true;
+        QVERIFY(ksana::ui::indexKeywords(archive, "demo", 0, today, canceled).positions.isEmpty());
+    }
+
+    void namesExpressionsAndRanks()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto path = temp.filePath("expressions.sqlite");
+        sqlite3* db = nullptr;
+        QCOMPARE(sqlite3_open(path.toUtf8().constData(), &db), SQLITE_OK);
+        const auto today = QDate::currentDate();
+        const auto sql = QStringLiteral(
+            "CREATE TABLE contact(id INTEGER,username TEXT,nick_name TEXT,remark TEXT);"
+            "CREATE TABLE chat_room(id INTEGER,username TEXT,owner TEXT,ext_buffer BLOB);"
+            "CREATE TABLE chatroom_member(room_id INTEGER,member_id INTEGER);"
+            "INSERT INTO contact VALUES(1,'mock1','星河','松果'),(2,'mock2','小雨','小红'),(3,'team@chatroom','小组','');"
+            // A room-specific display name (海鸥) that does not appear in the address book.
+            "INSERT INTO chat_room VALUES(3,'team@chatroom','mock1',x'0a0f0a056d6f636b311206e6b5b7e9b8a5');"
+            "INSERT INTO chatroom_member VALUES(3,1);"
+            "CREATE TABLE Msg_0(strTalker TEXT,createTime INTEGER,isSend INTEGER,type INTEGER,content TEXT);"
+            "INSERT INTO Msg_0 VALUES('team@chatroom',%1,0,1,'海鸥，爱你呀'),('other',%1+1,0,1,'海鸥');"
+            "INSERT INTO Msg_0 VALUES('demo',%1,1,1,'我爱你我爱你！'),('demo',%1+1,0,1,'我也爱你，爱你呀'),"
+            "('demo',%1+2,NULL,1,'我很爱你'),('demo',%1+3,0,1,'爱你'),('demo',%1+4,1,1,'好想你，早点睡，宝贝，好开心，抱抱'),"
+            "('demo',%1+5,1,1,'我不爱你，我爱你们'),('demo',%1+6,1,1,'我 爱 你'),"
+            "('demo',%1+7,1,1,'https://example.invalid/爱你'),('demo',%1+8,1,10000,'爱你'),"
+            "('demo',%1-400*86400,1,1,'爱你'),('demo',%1+9,1,49,'<msg><appmsg><type>57</type><title>早上好</title>"
+            "<refermsg><content>爱你</content></refermsg></appmsg></msg>'),"
+            "('demo',%1+10,1,1,'小红书上看到的，打开小程序，老毛病又犯了，今天有小雨，小黄车没电了，明天有小雨记得带伞'),"
+            "('demo',%1+11,1,1,'今天约了小雨，明天找杨老师，小李去杭州了，找李白'),"
+            "('demo',%1+12,0,1,'@小李 @所有人 test@example.com，星河，松果'),('other',%1,0,1,'星河，松果');"
+            "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<36) "
+            "INSERT INTO Msg_0 SELECT 'demo',%1+100+i,1,1,'sample'||i||' sample'||i||' sample'||i FROM seq;")
+            .arg(today.addDays(-1).startOfDay().toSecsSinceEpoch());
+        const int rc = sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+        QCOMPARE(rc, SQLITE_OK);
+        ksana::core::message_export_options options;
+        options.contacts_db_path = path.toStdString();
+        const ksana::core::chat_history archive({path.toStdString()}, options);
+        std::atomic_bool cancel{false};
+        const auto result = ksana::ui::indexKeywords(archive, "demo", -3, today, cancel);
+        for (const auto& label : {"小红", "小程", "老毛", "小黄", "所有人", "example"})
+            QVERIFY2(!result.positions.contains(QString("person:") + label), label);
+        for (const auto& label : {"小雨", "杨老师", "星河", "松果"})
+            QVERIFY2(result.positions.value(QString("person:") + label).size() == 1, label);
+#ifdef KSANA_WITH_CPPJIEBA
+        QVERIFY(result.positions.contains("person:李白"));
+#endif
+        QCOMPARE(result.positions.value("person:小李").size(), 2);
+        const auto room = ksana::ui::indexKeywords(archive, "team@chatroom", 0, today, cancel);
+        QVERIFY(room.positions.contains("person:海鸥"));
+        QVERIFY(room.positions.contains("variant:爱你呀"));
+        QVERIFY(!ksana::ui::indexKeywords(archive, "other", 0, today, cancel).positions.contains("person:海鸥"));
+        const ksana::core::chat_history emptyDirectory({path.toStdString()}, {});
+        QVERIFY(ksana::ui::indexKeywords(emptyDirectory, "other", 0, today, cancel).people.isEmpty());
+        QCOMPARE(result.expressions.size(), 6);
+        const auto love = result.expressions.first().toMap();
+        QCOMPARE(love.value("label").toString(), "爱意");
+        QCOMPARE(love.value("total").toInt(), 6);
+        QCOMPARE(love.value("me").toInt(), 2);
+        QCOMPARE(love.value("peer").toInt(), 3);
+        QCOMPARE(love.value("unknown").toInt(), 1);
+        QCOMPARE(love.value("variants").toList().size(), 5);
+        QCOMPARE(result.positions.value("group:爱意").size(), 4);
+        QCOMPARE(result.positions.value("variant:我爱你").size(), 1);
+        QCOMPARE(result.words.size(), 30);
+        const auto exact = result.wordPage("我爱你", 0).value("rows").toList().value(0).toMap();
+        QCOMPARE(exact.value("total").toInt(), 2);
+        const int rank = exact.value("rank").toInt();
+        QVERIFY(rank > 30);
+        QCOMPARE(result.wordPage({}, (rank - 1) / 30).value("rows").toList().at((rank - 1) % 30).toMap(), exact);
+        for (const auto& term : {"爱你", "爱你呀", "我也爱你", "我很爱你"})
+            QVERIFY2(result.rankByWord.contains(term), term);
+        QCOMPARE(result.wordPage(" SAMPLE1 ", 0).value("rows").toList().size(), 1);
+        QVERIFY(result.wordPage("不存在", 0).value("rows").toList().isEmpty());
+        const auto hits = ksana::ui::searchKeywordText(archive, "demo", -3, today, "爱你", cancel);
+        QCOMPARE(hits.row.value("total").toInt(), 8);
+        QCOMPARE(hits.positions.size(), 5);
+        QCOMPARE(hits.row.value("unknown").toInt(), 1);
+        QCOMPARE(ksana::ui::searchKeywordText(archive, "demo", 0, today, "爱你", cancel).positions.size(), 6);
+        cancel = true;
+        QVERIFY(ksana::ui::searchKeywordText(archive, "demo", 0, today, "爱你", cancel).positions.isEmpty());
+    }
+
+    void keywordWorkload()
+    {
+        if (!qEnvironmentVariableIsSet("KSANA_KEYWORD_BENCHMARK")) return;
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto path = temp.filePath("workload.sqlite");
+        const auto today = QDate::currentDate();
+        const auto base = today.addDays(-1).startOfDay().toSecsSinceEpoch();
+        sqlite3* db = nullptr;
+        QCOMPARE(sqlite3_open(path.toUtf8().constData(), &db), SQLITE_OK);
+        const auto sql = QStringLiteral(
+            "CREATE TABLE Msg_0(strTalker TEXT,create_time INTEGER,local_type INTEGER,isSend INTEGER,content TEXT);"
+            "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<49999) "
+            "INSERT INTO Msg_0 SELECT 'example',%1-i*3600,1,i % 2,"
+            "CASE i % 4 WHEN 0 THEN '周末一起去公园散步' WHEN 1 THEN '哈哈哈哈哈哈，去看电影吧' "
+            "WHEN 2 THEN '路上注意安全，地铁站等你' ELSE '海底捞火锅，吃完去看电影' END FROM seq;")
+            .arg(base);
+        const int rc = sqlite3_exec(db, sql.toUtf8().constData(), nullptr, nullptr, nullptr);
+        sqlite3_close(db);
+        QCOMPARE(rc, SQLITE_OK);
+        const ksana::core::chat_history archive({path.toStdString()}, {});
+        std::atomic_bool canceled{false};
+        for (int range : {0, -3}) {
+            QElapsedTimer timer;
+            timer.start();
+            const auto result = ksana::ui::indexKeywords(archive, "example", range, today, canceled);
+            const auto elapsed = timer.elapsed();
+            const auto start = today.addDays(1).addMonths(-3).startOfDay().toSecsSinceEpoch();
+            const auto rows = range == 0 ? 50000 : (base - start) / 3600 + 1;
+            const auto movies = result.positions.value("collocation:看电影").size();
+            qInfo() << "keyword benchmark: 50000 source rows, range" << range << "elapsed ms" << elapsed
+                    << "movie matches" << movies;
+            QVERIFY(!result.topics.isEmpty() && !result.collocations.isEmpty());
+            // The fixture runs backwards one hour per row: laugh at i % 4 == 1, movie at odd i.
+            QCOMPARE(result.positions.value("word:哈哈").size(), (rows + 2) / 4);
+            QCOMPARE(movies, rows / 2);
+        }
+    }
+
     void interactionBoundaries()
     {
         const QDate today(2026, 5, 20);
@@ -846,6 +1332,8 @@ private slots:
         checkStickers(messages, window, source + '/' + first, temp.filePath("stickers.sqlite"));
         checkReplies(messages, window, temp.filePath("replies.sqlite"));
         checkAnalysis(messages, window, temp.filePath("analysis.sqlite"));
+        if (QTest::currentTestFailed()) return;
+        checkInsights(messages, window, temp.filePath("insights.sqlite"));
         if (QTest::currentTestFailed()) return;
         checkHistory(messages, window, temp.path());
         if (QTest::currentTestFailed()) return;
