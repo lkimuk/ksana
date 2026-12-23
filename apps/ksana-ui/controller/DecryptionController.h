@@ -3,16 +3,21 @@
 
 #include "model/ArtifactListModel.h"
 
+#include <ksana/core/parallel.h>
+
 #include <QFutureWatcher>
 #include <QObject>
 #include <QStringList>
 
+#include <atomic>
 #include <functional>
+#include <memory>
 
 class DecryptionController : public QObject {
     Q_OBJECT
     Q_PROPERTY(ArtifactListModel* artifactModel READ artifactModel CONSTANT)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool cancelling READ cancelling NOTIFY cancellingChanged)
     Q_PROPERTY(bool snapshotFirst READ snapshotFirst WRITE setSnapshotFirst NOTIFY optionsChanged)
     Q_PROPERTY(bool useKeyCache READ useKeyCache WRITE setUseKeyCache NOTIFY optionsChanged)
     Q_PROPERTY(bool saveKeyCache READ saveKeyCache WRITE setSaveKeyCache NOTIFY optionsChanged)
@@ -38,6 +43,7 @@ public:
 
     [[nodiscard]] ArtifactListModel* artifactModel();
     [[nodiscard]] bool busy() const noexcept;
+    [[nodiscard]] bool cancelling() const noexcept;
     [[nodiscard]] bool snapshotFirst() const noexcept;
     [[nodiscard]] bool useKeyCache() const noexcept;
     [[nodiscard]] bool saveKeyCache() const noexcept;
@@ -67,6 +73,7 @@ public:
     void setKeyCachePath(const QString& value);
 
     Q_INVOKABLE void decryptDatabases(const QStringList& databasePaths);
+    Q_INVOKABLE void cancelDecryption();
     Q_INVOKABLE bool loadExistingArtifacts(const QStringList& databasePaths);
     Q_INVOKABLE QStringList decryptedSqlitePaths() const;
     Q_INVOKABLE QString artifactPathForRole(const QString& role) const;
@@ -81,7 +88,9 @@ public:
         bool useKeyCache = true;
         bool saveKeyCache = true;
         bool noScan = false;
+        std::shared_ptr<ksana::core::cancellation_token> cancel;
         std::function<void(QString, QString)> progress;
+        std::function<void(quint64, quint64)> pageProgress;
     };
 
     struct Result {
@@ -102,14 +111,23 @@ signals:
     // Only explicit runs emit these events, never discovery or loading existing files.
     void taskStarted(int targets);
     void taskFinished(int completed, const QString& outcome);
+    void taskProgress(quint64 completedPages, quint64 totalPages);
     void busyChanged();
+    void cancellingChanged();
     void optionsChanged();
     void statusChanged();
     void keyStatusChanged();
     void summaryChanged();
 
 private:
+    struct PageProgress {
+        std::atomic<quint64> completed { 0 };
+        std::atomic<quint64> total { 0 };
+        std::atomic<bool> queued { false };
+    };
+
     void setBusy(bool value);
+    void setCancelling(bool value);
     void setStatus(QString status);
     void setKeyProgress(QString status, QString detail);
     void refreshKeyCacheEntryCount();
@@ -117,7 +135,10 @@ private:
 
     ArtifactListModel artifactModel_;
     QFutureWatcher<Result>* watcher_ = nullptr;
+    std::shared_ptr<ksana::core::cancellation_token> cancel_;
+    std::shared_ptr<PageProgress> pageProgress_;
     bool busy_ = false;
+    bool cancelling_ = false;
     bool snapshotFirst_ = true;
     bool useKeyCache_ = true;
     bool saveKeyCache_ = true;

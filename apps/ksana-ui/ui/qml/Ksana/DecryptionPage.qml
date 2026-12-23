@@ -28,6 +28,16 @@ Item {
             title: "数据库解密"
             detail: root.databaseController.selectedAccount || "尚未选择账号"
             PrimaryButton {
+                objectName: "cancelDecryption"
+                visible: root.working && !root.stateData.cancelling
+                text: "停止任务"
+                glyph: "x"
+                secondary: true
+                enabled: root.working && !root.stateData.cancelling
+                onClicked: root.stateData.cancelDecryption()
+            }
+            PrimaryButton {
+                objectName: "startDecryption"
                 text: root.working ? "处理中…" : "开始解密"
                 glyph: "key"
                 enabled: root.databaseController.hasDatabases && !root.working
@@ -103,10 +113,21 @@ Item {
                         Layout.fillWidth: true
                         Layout.leftMargin: 20
                         Layout.rightMargin: 20
-                        indeterminate: visible && root.working
+                        from: 0
+                        to: 1
+                        value: root.task.pageFraction
+                        indeterminate: visible && root.working && !root.task.hasPageProgress
                     }
                     UiText {
-                        text: "各库的成功或失败结果会在任务结束后显示。"
+                        objectName: "taskProgressText"
+                        visible: root.task.hasPageProgress
+                        text: root.task.pageText
+                        Layout.alignment: Qt.AlignHCenter
+                        color: Theme.secondary
+                        font.pixelSize: 12
+                    }
+                    UiText {
+                        text: root.task.cancelNote || "各库的成功或失败结果会在任务结束后显示。"
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.Wrap

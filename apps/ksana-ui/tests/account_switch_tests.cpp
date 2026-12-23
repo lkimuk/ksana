@@ -114,6 +114,22 @@ private:
         return nullptr;
     }
 
+    static QStringList collectTexts(QQuickItem* item)
+    {
+        QStringList texts;
+        if (!item) {
+            return texts;
+        }
+        const auto text = item->property("text").toString();
+        if (!text.isEmpty()) {
+            texts << text;
+        }
+        for (auto* child : item->childItems()) {
+            texts += collectTexts(child);
+        }
+        return texts;
+    }
+
     void checkStickers(MessageController* messages, QQuickWindow* window, const QString& account,
         const QString& path)
     {
@@ -927,6 +943,37 @@ private:
     }
 
 private slots:
+    void stopDuringStartup()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        DecryptionController controller;
+        controller.setKeyCachePath(temp.filePath("empty.cache"));
+        controller.setAccountSubdirectory("test");
+        controller.setOutputDir(temp.filePath("out"));
+        controller.setSnapshotDir(temp.filePath("copy"));
+        controller.setNoScan(true);
+        controller.setUseKeyCache(false);
+        QSignalSpy finished(&controller, &DecryptionController::taskFinished);
+        bool regressed = false;
+        connect(&controller, &DecryptionController::keyStatusChanged, &controller, [&]() {
+            if (controller.cancelling() && controller.keyStatus() != "Cancelling") regressed = true;
+        });
+        connect(&controller, &DecryptionController::taskStarted, &controller, [&]() {
+            controller.cancelDecryption();
+            controller.cancelDecryption();
+        });
+        for (int run = 0; run < 2; ++run) {
+            controller.decryptDatabases({temp.filePath("src/missing.db")});
+            QVERIFY(controller.cancelling());
+            QCOMPARE(controller.keyStatus(), "Cancelling");
+            QTRY_COMPARE(finished.size(), run + 1);
+            QCOMPARE(finished.last().at(1).toString(), "cancelled");
+            QVERIFY(!controller.busy() && !controller.cancelling());
+            QVERIFY(!regressed);
+        }
+    }
+
     void artifactFailures()
     {
         ArtifactListModel model;
@@ -1295,10 +1342,31 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(inspect, "click"));
         QTRY_COMPARE(window->property("activeView").toString(), "decrypt");
         QTRY_COMPARE(results->property("count").toInt(), 1);
-        if (!screenshots.isEmpty()) {
-            QTest::qWait(150);
-            QVERIFY(window->grabWindow().save(QDir(screenshots).filePath("details-partial.png")));
-        }
+        QTRY_VERIFY(collectTexts(results).contains(QStringLiteral("失败 · 未通过验证")));
+        // Every stable failure category maps to a distinct, specific label.
+        data->artifactModel()->setEntries({
+            {"failed", "busy.db", "output in use", "high"},
+            {"failed", "locked.db", "input unreadable", "high"},
+            {"failed", "badkey.db", "verification failed", "high"},
+            {"failed", "disk.db", "write failed", "high"},
+            {"failed", "other.db", "processing failed", "high"},
+        });
+        QTRY_COMPARE(results->property("count").toInt(), 5);
+        QTRY_VERIFY(collectTexts(results).contains(QStringLiteral("失败 · 输出正被其他操作占用")));
+        QTRY_VERIFY(collectTexts(results).contains(QStringLiteral("失败 · 源文件无法读取")));
+        QTRY_VERIFY(collectTexts(results).contains(QStringLiteral("失败 · 密钥验证未通过")));
+        QTRY_VERIFY(collectTexts(results).contains(QStringLiteral("失败 · 写入输出失败")));
+        QTRY_VERIFY(collectTexts(results).contains(QStringLiteral("失败 · 文件处理未完成")));
+        data->artifactModel()->setEntries({{"sqlite", "sample.sqlite", {}, {}}, {"snapshot", "sample.db", {}, {}},
+            {"failed", "archive.db", "no candidate validated", "high"}});
+        QTRY_COMPARE(results->property("count").toInt(), 3);
+        // A model reset clears resultsCurrent/failuresOnly; re-arm the task
+        // notice and reopen the failed-only view before the toggle assertions.
+        data->taskStarted(2);
+        data->taskFinished(1, "finished");
+        QTRY_VERIFY(inspect && inspect->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(inspect, "click"));
+        QTRY_COMPARE(results->property("count").toInt(), 1);
         auto* toggle = window->findChild<QQuickItem*>("toggleFailedFiles");
         QVERIFY(toggle && QMetaObject::invokeMethod(toggle, "click"));
         QTRY_COMPARE(results->property("count").toInt(), 3);
@@ -1310,10 +1378,30 @@ private slots:
         QCOMPARE(status->property("failed").toInt(), 1);
         data->taskStarted(2);
         QCOMPARE(status->property("failed").toInt(), 0);
+        data->taskProgress(10, 100);
+        QCOMPARE(status->property("completedPages").toInt(), 10);
+        QCOMPARE(status->property("pageText").toString(), QStringLiteral("10%  ·  10 / 100 页"));
+        data->taskProgress(30, 100);
+        QCOMPARE(status->property("completedPages").toInt(), 30);
+        // A late or regressing update must not move the bar backwards.
+        data->taskProgress(20, 100);
+        data->taskProgress(0, 0);
+        data->taskProgress(40, 200);
+        QCOMPARE(status->property("totalPages").toInt(), 100);
+        QCOMPARE(status->property("completedPages").toInt(), 30);
+        data->taskProgress(100, 100);
+        QCOMPARE(status->property("completedPages").toInt(), 100);
         data->taskFinished(2, "finished");
         QCOMPARE(status->property("phase").toString(), "success");
         QVERIFY(status->property("reason").toString().isEmpty());
+        QCOMPARE(status->property("completedPages").toInt(), 0);
+        QCOMPARE(status->property("totalPages").toInt(), 0);
         data->taskStarted(2);
+        QVERIFY(!status->property("hasPageProgress").toBool());
+        constexpr quint64 largePages = quint64{1} << 32;
+        data->taskProgress(largePages, largePages * 2);
+        QCOMPARE(status->property("completedPages").toDouble(), double(largePages));
+        QCOMPARE(status->property("pageFraction").toDouble(), 0.5);
         data->taskFinished(0, "interrupted");
         QCOMPARE(status->property("phase").toString(), "interrupted");
         QCOMPARE(status->property("failed").toInt(), 0);
@@ -1331,6 +1419,41 @@ private slots:
         QVERIFY(!diagnostic.contains(first));
         QVERIFY(!diagnostic.contains(temp.path()));
         QVERIFY(!diagnostic.contains("private-error"));
+        // Page progress and cancellation are driven by real controller signals.
+        data->taskStarted(2);
+        QVERIFY(!status->property("hasPageProgress").toBool());
+        data->taskProgress(120, 480);
+        QCOMPARE(status->property("totalPages").toInt(), 480);
+        QCOMPARE(status->property("completedPages").toInt(), 120);
+        QVERIFY(status->property("hasPageProgress").toBool());
+        QVERIFY(status->property("resultText").toString().contains("25%"));
+        QVERIFY(status->property("resultText").toString().contains("120 / 480"));
+        data->taskProgress(480, 480);
+        QVERIFY(status->property("finalizing").toBool());
+        QVERIFY(!status->property("resultText").toString().contains("100%"));
+        QVERIFY(activity->property("indeterminate").toBool());
+        data->taskFinished(1, "cancelled");
+        data->taskProgress(400, 480);
+        QCOMPARE(status->property("phase").toString(), "cancelled");
+        QVERIFY(!status->property("hasPageProgress").toBool());
+        QCOMPARE(status->property("completedPages").toInt(), 0);
+        QVERIFY(status->property("summary").toString().contains("已停止"));
+        QVERIFY(!status->property("reason").toString().isEmpty());
+        data->taskStarted(1);
+        QVERIFY(status->property("cancelNote").toString().isEmpty());
+        QVERIFY(status->setProperty("stageCode", "Cancelling"));
+        QCOMPARE(status->property("stage").toString(), "正在停止");
+        QVERIFY(status->setProperty("stageCode", "Starting"));
+        QCOMPARE(status->property("stage").toString(), "准备任务");
+        auto* cancelButton = window->findChild<QQuickItem*>("cancelDecryption");
+        QTRY_VERIFY(cancelButton);
+        window->setProperty("activeView", "decrypt");
+        QTRY_VERIFY(cancelButton->isVisible());
+        // The controller is idle here, so clicking is a no-op and cancelling stays false.
+        QVERIFY(QMetaObject::invokeMethod(cancelButton, "click"));
+        QVERIFY(!data->property("cancelling").toBool());
+        window->setProperty("activeView", "overview");
+        data->taskFinished(0, "cancelled");
         window->setProperty("activeView", "messages");
         QVERIFY(!notice->isVisible());
         QTRY_VERIFY(!messages->busy());

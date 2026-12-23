@@ -14,7 +14,12 @@ ListView {
         id: row
         required property var model
         readonly property bool failedDatabase: root.databaseResults && row.model.kind === "failed"
-        readonly property string failureLabel: row.model.detail === "no candidate validated" ? "失败 · 未通过验证" : "失败 · 未返回具体原因"
+        readonly property string failureLabel: row.model.detail === "no candidate validated" ? "失败 · 未通过验证"
+            : row.model.detail === "output in use" ? "失败 · 输出正被其他操作占用"
+            : row.model.detail === "input unreadable" ? "失败 · 源文件无法读取"
+            : row.model.detail === "verification failed" ? "失败 · 密钥验证未通过"
+            : row.model.detail === "write failed" ? "失败 · 写入输出失败"
+            : row.model.detail === "processing failed" ? "失败 · 文件处理未完成" : "失败 · 未返回具体原因"
         width: root.width
         height: 56
         radius: 5

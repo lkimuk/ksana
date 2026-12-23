@@ -10,6 +10,7 @@
 #include <QPointer>
 #include <QtConcurrent>
 
+#include <cstddef>
 #include <filesystem>
 #include <limits>
 #include <set>
@@ -19,12 +20,6 @@
 #include <vector>
 
 namespace {
-
-struct decryption_target {
-    std::filesystem::path source;
-    std::filesystem::path working;
-    std::filesystem::path output;
-};
 
 ArtifactListEntry artifact(QString kind, QString path, QString detail, QString level)
 {
@@ -133,6 +128,9 @@ DecryptionController::Result run_decryption(DecryptionController::Request reques
             request.progress(status, detail);
         }
     };
+    const auto cancelled = [&]() {
+        return request.cancel != nullptr && request.cancel->is_requested();
+    };
 
     DecryptionController::Result result;
     const auto sourcePaths = to_paths(request.databasePaths);
@@ -143,6 +141,14 @@ DecryptionController::Result run_decryption(DecryptionController::Request reques
         return result;
     }
 
+    const auto mark_cancelled = [&]() {
+        result.outcome = QStringLiteral("cancelled");
+        result.status = QStringLiteral("Cancelled");
+        result.keyStatus = QStringLiteral("Cancelled");
+        result.keyDetail.clear();
+        return result;
+    };
+
     report(QStringLiteral("Preparing"), QStringLiteral("%1 database(s)").arg(sourcePaths.size()));
 
     const QString outputDirText =
@@ -152,7 +158,7 @@ DecryptionController::Result run_decryption(DecryptionController::Request reques
     const auto outputDir = ksana::ui::qStringToPath(outputDirText);
     std::filesystem::create_directories(outputDir);
 
-    std::vector<decryption_target> targets;
+    std::vector<ksana::core::database_decrypt_target> targets;
     targets.reserve(sourcePaths.size());
     std::vector<std::filesystem::path> workingPaths = sourcePaths;
 
@@ -165,7 +171,16 @@ DecryptionController::Result run_decryption(DecryptionController::Request reques
         const auto snapshotDir = ksana::ui::qStringToPath(snapshotDirText);
         const auto snapshotTargets =
             ksana::core::make_database_snapshot_targets(sourcePaths, snapshotDir);
-        const auto snapshotArtifacts = ksana::core::create_database_snapshots(snapshotTargets);
+        ksana::core::database_snapshot_copy_options snapshotOptions;
+        snapshotOptions.max_workers = 0;
+        snapshotOptions.cancel = request.cancel.get();
+        std::vector<ksana::core::database_snapshot_artifact> snapshotArtifacts;
+        try {
+            snapshotArtifacts = ksana::core::create_database_snapshots(snapshotTargets, snapshotOptions);
+        }
+        catch (const ksana::core::operation_cancelled&) {
+            return mark_cancelled();
+        }
         for (const auto& item : snapshotArtifacts) {
             const auto level = item.type == ksana::core::database_snapshot_artifact_type::database
                 ? QStringLiteral("medium-high")
@@ -181,12 +196,14 @@ DecryptionController::Result run_decryption(DecryptionController::Request reques
             workingPaths.push_back(target.snapshot_path);
         }
     }
+    if (cancelled()) {
+        return mark_cancelled();
+    }
 
     for (std::size_t index = 0; index < sourcePaths.size(); ++index) {
         targets.push_back({
-            .source = sourcePaths[index],
-            .working = workingPaths[index],
-            .output = outputDir / ksana::ui::qStringToPath(indexed_output_name(index, sourcePaths[index])),
+            .encrypted_db_path = workingPaths[index],
+            .output_db_path = outputDir / ksana::ui::qStringToPath(indexed_output_name(index, sourcePaths[index])),
         });
     }
 
@@ -209,6 +226,9 @@ DecryptionController::Result run_decryption(DecryptionController::Request reques
     }
     else {
         report(QStringLiteral("Key cache skipped"), QStringLiteral("cache option disabled"));
+    }
+    if (cancelled()) {
+        return mark_cancelled();
     }
 
     const auto missing = ksana::core::database_paths_missing_cached_keys(workingPaths, coveredPaths);
@@ -233,6 +253,9 @@ DecryptionController::Result run_decryption(DecryptionController::Request reques
             QStringLiteral("sensitive")));
         report(QStringLiteral("Process scan complete"),
             QStringLiteral("%1 scanned key(s) verified").arg(scanned.size()));
+    }
+    if (cancelled()) {
+        return mark_cancelled();
     }
 
     if (candidates.empty()) {
@@ -259,28 +282,56 @@ DecryptionController::Result run_decryption(DecryptionController::Request reques
 
     report(QStringLiteral("Decrypting databases"),
         QStringLiteral("%1 verified candidate(s) available").arg(candidates.size()));
-    for (const auto& target : targets) {
-        bool decrypted = false;
-        for (const auto& candidate : candidates) {
-            if (!ksana::core::validate_key(target.working, candidate)) {
-                continue;
-            }
-            const auto wal = ksana::core::decrypt_database_with_wal(
-                target.working, target.output, candidate);
+    ksana::core::database_decrypt_batch_options batchOptions;
+    batchOptions.max_workers = 0;
+    batchOptions.cancel = request.cancel.get();
+    batchOptions.on_progress = request.pageProgress;
+    const auto batch = ksana::core::decrypt_database_batch(targets, candidates, batchOptions);
+    for (std::size_t index = 0; index < targets.size(); ++index) {
+        const auto& outcome = batch.targets[index];
+        if (outcome.state == ksana::core::database_decrypt_state::decrypted) {
             ++result.decryptedCount;
-            decrypted = true;
             result.artifacts.push_back(artifact(QStringLiteral("sqlite"),
-                ksana::ui::pathToQString(target.output),
-                wal_summary(wal),
+                ksana::ui::pathToQString(targets[index].output_db_path),
+                wal_summary(outcome.wal),
                 QStringLiteral("critical")));
-            break;
         }
-        if (!decrypted) {
+        else if (outcome.state != ksana::core::database_decrypt_state::not_processed) {
+            const auto reason = [&]() -> QString {
+                switch (outcome.failure) {
+                case ksana::core::database_decrypt_failure::no_valid_key:
+                    return QStringLiteral("no candidate validated");
+                case ksana::core::database_decrypt_failure::output_in_use:
+                    return QStringLiteral("output in use");
+                case ksana::core::database_decrypt_failure::input_invalid:
+                    return QStringLiteral("input unreadable");
+                case ksana::core::database_decrypt_failure::verification_failed:
+                    return QStringLiteral("verification failed");
+                case ksana::core::database_decrypt_failure::write_failed:
+                    return QStringLiteral("write failed");
+                case ksana::core::database_decrypt_failure::processing_failed:
+                case ksana::core::database_decrypt_failure::none:
+                    return QStringLiteral("processing failed");
+                }
+                return QStringLiteral("processing failed");
+            }();
             result.artifacts.push_back(artifact(QStringLiteral("failed"),
-                ksana::ui::pathToQString(target.source),
-                QStringLiteral("no candidate validated"),
+                ksana::ui::pathToQString(sourcePaths[index]),
+                reason,
                 QStringLiteral("high")));
         }
+    }
+    if (batch.cancelled) {
+        result.outcome = QStringLiteral("cancelled");
+        result.status = QStringLiteral("Cancelled after %1 of %2 database(s)")
+            .arg(result.decryptedCount)
+            .arg(result.targetCount);
+        result.keyStatus = QStringLiteral("Cancelled");
+        result.keyDetail = QStringLiteral("cache: %1, scanned: %2, cache misses: %3")
+            .arg(result.cachedKeyCount)
+            .arg(result.scannedKeyCount)
+            .arg(result.cacheMissCount);
+        return result;
     }
 
     result.status = QStringLiteral("Decrypted %1 of %2 database(s)")
@@ -312,6 +363,9 @@ DecryptionController::DecryptionController(QObject* parent)
 
 DecryptionController::~DecryptionController()
 {
+    if (cancel_) {
+        cancel_->request();
+    }
     if (watcher_) {
         watcher_->cancel();
         watcher_->waitForFinished();
@@ -324,6 +378,7 @@ ArtifactListModel* DecryptionController::artifactModel()
 }
 
 bool DecryptionController::busy() const noexcept { return busy_; }
+bool DecryptionController::cancelling() const noexcept { return cancelling_; }
 bool DecryptionController::snapshotFirst() const noexcept { return snapshotFirst_; }
 bool DecryptionController::useKeyCache() const noexcept { return useKeyCache_; }
 bool DecryptionController::saveKeyCache() const noexcept { return saveKeyCache_; }
@@ -444,13 +499,17 @@ void DecryptionController::decryptDatabases(const QStringList& databasePaths)
     scannedKeyCount_ = 0;
     cacheMissCount_ = 0;
     refreshKeyCacheEntryCount();
+    cancel_ = std::make_shared<ksana::core::cancellation_token>();
+    pageProgress_ = std::make_shared<PageProgress>();
     keyStatus_ = QStringLiteral("Starting");
     keyDetail_ = QStringLiteral("waiting to check key cache");
     emit keyStatusChanged();
     emit summaryChanged();
+    setCancelling(false);
+    setStatus(QStringLiteral("Preparing decryption"));
     setBusy(true);
     emit taskStarted(targetCount_);
-    setStatus(QStringLiteral("Preparing decryption"));
+    emit taskProgress(0, 0);
 
     QPointer<DecryptionController> self(this);
 
@@ -463,12 +522,29 @@ void DecryptionController::decryptDatabases(const QStringList& databasePaths)
         .useKeyCache = useKeyCache_,
         .saveKeyCache = saveKeyCache_,
         .noScan = noScan_,
-        .progress = [self](QString status, QString detail) {
-            QMetaObject::invokeMethod(qApp, [self, status = std::move(status), detail = std::move(detail)]() mutable {
-                if (!self) {
+        .cancel = cancel_,
+        .progress = [self, run = cancel_](QString status, QString detail) {
+            QMetaObject::invokeMethod(qApp, [self, run, status = std::move(status), detail = std::move(detail)]() mutable {
+                if (!self || self->cancel_ != run || self->cancelling()) {
                     return;
                 }
                 self->setKeyProgress(std::move(status), std::move(detail));
+            }, Qt::QueuedConnection);
+        },
+        .pageProgress = [self, latest = pageProgress_](quint64 completedPages, quint64 totalPages) {
+            // Progress fires once per I/O buffer; coalesce to at most one
+            // queued UI update and always deliver the latest counts.
+            latest->completed.store(completedPages);
+            latest->total.store(totalPages);
+            if (latest->queued.exchange(true)) {
+                return;
+            }
+            QMetaObject::invokeMethod(qApp, [self, latest]() {
+                latest->queued.store(false);
+                if (!self || self->cancelling() || latest != self->pageProgress_) {
+                    return;
+                }
+                emit self->taskProgress(latest->completed.load(), latest->total.load());
             }, Qt::QueuedConnection);
         },
     };
@@ -491,6 +567,19 @@ void DecryptionController::decryptDatabases(const QStringList& databasePaths)
         finish(std::move(result));
     });
     watcher_->setFuture(QtConcurrent::run(run_decryption, std::move(request)));
+}
+
+void DecryptionController::cancelDecryption()
+{
+    if (!busy_ || cancelling_) {
+        return;
+    }
+    setCancelling(true);
+    if (cancel_) {
+        cancel_->request();
+    }
+    setKeyProgress(QStringLiteral("Cancelling"), QStringLiteral("stopping after the current step"));
+    setStatus(QStringLiteral("Cancelling decryption"));
 }
 
 bool DecryptionController::loadExistingArtifacts(const QStringList& databasePaths)
@@ -599,6 +688,15 @@ void DecryptionController::setBusy(bool value)
     emit busyChanged();
 }
 
+void DecryptionController::setCancelling(bool value)
+{
+    if (cancelling_ == value) {
+        return;
+    }
+    cancelling_ = value;
+    emit cancellingChanged();
+}
+
 void DecryptionController::setStatus(QString status)
 {
     if (status_ == status) {
@@ -646,6 +744,9 @@ void DecryptionController::finish(Result result)
     artifactModel_.setEntries(std::move(result.artifacts));
     refreshKeyCacheEntryCount();
     setStatus(result.status);
+    cancel_.reset();
+    pageProgress_.reset();
+    setCancelling(false);
     setBusy(false);
     emit keyStatusChanged();
     emit summaryChanged();

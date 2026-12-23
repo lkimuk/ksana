@@ -9,7 +9,7 @@ Rectangle {
     signal copyRequested(string summary)
     signal failuresRequested()
     readonly property color tone: task.running ? Theme.accent : task.phase === "success" ? Theme.success
-                                 : task.phase === "partial" ? Theme.warning : Theme.failure
+                                 : task.phase === "partial" || task.phase === "cancelled" ? Theme.warning : Theme.failure
     Connections {
         target: notice.task
         function onPhaseChanged() { copied.stop() }
