@@ -40,6 +40,7 @@ class MessageController : public QObject {
     Q_PROPERTY(int selectedConversationMessageCount READ selectedConversationMessageCount NOTIFY conversationChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(ChatAnalysis* analysis READ analysis CONSTANT)
+    Q_PROPERTY(ChatAnalysis* globalAnalysis READ globalAnalysis CONSTANT)
     Q_PROPERTY(bool heatmapBusy READ heatmapBusy NOTIFY heatmapChanged)
     Q_PROPERTY(QString heatmapConversationId READ heatmapConversationId NOTIFY heatmapChanged)
     Q_PROPERTY(QString heatmapTitle READ heatmapTitle NOTIFY heatmapChanged)
@@ -105,7 +106,9 @@ public:
     Q_INVOKABLE void loadMessages(const QString& emoticonDbPath = {});
     Q_INVOKABLE void selectConversation(const QString& conversationId);
     [[nodiscard]] ChatAnalysis* analysis() { return &analysis_; }
-    Q_INVOKABLE bool openAnalysis(const QString& conversationId);
+    [[nodiscard]] ChatAnalysis* globalAnalysis() { return &globalAnalysis_; }
+    Q_INVOKABLE bool openGlobalAnalysis();
+    Q_INVOKABLE bool openAnalysis(const QString& conversationId, int range = 0);
     Q_INVOKABLE void openHeatmap(const QString& conversationId, const QString& title);
     Q_INVOKABLE void clearHeatmap();
     Q_INVOKABLE void clear();
@@ -176,7 +179,7 @@ private:
     void cancelHeatmap();
     void resetHeatmap();
 
-    ChatAnalysis analysis_;
+    ChatAnalysis analysis_, globalAnalysis_;
     ChatMessageListModel messageModel_;
     ChatConversationListModel conversationModel_;
     QSortFilterProxyModel filteredConversations_;

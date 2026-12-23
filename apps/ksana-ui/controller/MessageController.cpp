@@ -29,11 +29,11 @@ struct MessageHistory {
     MessageHistory(const std::vector<std::filesystem::path>& paths,
         const ksana::core::message_export_options& options, const MessageController::Request& request)
         : archive(paths, options), emoticons(request.accountRoot, request.emoticonDbPath),
-          self(request.selfUsername) {}
+          self(request.selfUsername), accountRoot(request.accountRoot), emoticonDb(request.emoticonDbPath) {}
 
     ksana::core::chat_history archive;
     ksana::ui::ChatEmoticons emoticons;
-    QString self;
+    QString self, accountRoot, emoticonDb;
     // A page may still be finishing in the pool after switching conversations.
     std::mutex stickerMutex;
 };
@@ -716,13 +716,20 @@ void MessageController::startPage(int offset)
     emit pagingChanged();
 }
 
-bool MessageController::openAnalysis(const QString& conversationId)
+bool MessageController::openGlobalAnalysis()
+{
+    if (!history_ || conversationModel_.entries().isEmpty()) return false;
+    globalAnalysis_.openGlobal(history_->archive, conversationModel_.entries());
+    return true;
+}
+
+bool MessageController::openAnalysis(const QString& conversationId, int range)
 {
     if (!history_ || conversationId.isEmpty()) return false;
     for (const auto& conversation : conversationModel_.entries()) {
-        if (conversation.id == conversationId && !conversation.group) {
+        if (conversation.id == conversationId) {
             analysis_.open(history_->archive, conversation.id, conversation.title,
-                conversation.avatarUrl, conversation.messageCount);
+                conversation.avatarUrl, conversation.messageCount, range, history_->accountRoot, history_->emoticonDb);
             return true;
         }
     }
@@ -827,6 +834,7 @@ void MessageController::resetAccount(const QString& subdirectory, const QString&
 
 void MessageController::clear()
 {
+    globalAnalysis_.clear();
     analysis_.clear();
     resetHeatmap();
     cancelPage();
