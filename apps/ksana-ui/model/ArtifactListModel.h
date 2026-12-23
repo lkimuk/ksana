@@ -2,6 +2,7 @@
 #define KSANA_UI_ARTIFACT_LIST_MODEL_H
 
 #include <QAbstractListModel>
+#include <QSortFilterProxyModel>
 #include <QVector>
 
 struct ArtifactListEntry {
@@ -13,6 +14,8 @@ struct ArtifactListEntry {
 
 class ArtifactListModel : public QAbstractListModel {
     Q_OBJECT
+    Q_PROPERTY(QAbstractItemModel* failures READ failures CONSTANT)
+    Q_PROPERTY(int failureCount READ failureCount NOTIFY failureCountChanged)
 
 public:
     enum Role {
@@ -32,8 +35,16 @@ public:
     void addEntry(ArtifactListEntry entry);
     void clear();
 
+    // Filtering the view must never change which entries are available to other consumers.
+    QAbstractItemModel* failures() { return &failures_; }
+    [[nodiscard]] int failureCount() const { return failures_.rowCount(); }
+
+signals:
+    void failureCountChanged();
+
 private:
     QVector<ArtifactListEntry> entries_;
+    QSortFilterProxyModel failures_;
 };
 
 #endif // KSANA_UI_ARTIFACT_LIST_MODEL_H

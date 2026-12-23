@@ -5,6 +5,12 @@
 ArtifactListModel::ArtifactListModel(QObject* parent)
     : QAbstractListModel(parent)
 {
+    failures_.setFilterRole(KindRole);
+    failures_.setFilterRegularExpression(QStringLiteral("^failed$"));
+    failures_.setSourceModel(this);
+    connect(&failures_, &QAbstractItemModel::modelReset, this, &ArtifactListModel::failureCountChanged);
+    connect(&failures_, &QAbstractItemModel::rowsInserted, this, &ArtifactListModel::failureCountChanged);
+    connect(&failures_, &QAbstractItemModel::rowsRemoved, this, &ArtifactListModel::failureCountChanged);
 }
 
 int ArtifactListModel::rowCount(const QModelIndex& parent) const
