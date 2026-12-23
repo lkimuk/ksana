@@ -15,5 +15,7 @@
 #include <ksana/core/message.h>
 #include <ksana/core/message_exporter.h>
 #include <ksana/core/moment.h>
+#include <ksana/core/output_conflict.h>
+#include <ksana/core/parallel.h>
 
 #endif // KSANA_KSANA_H
