@@ -299,6 +299,10 @@ std::optional<chat_message_reference> parse_reference(std::string_view content) 
   chat_message_reference reference{};
   reference.source_display_name = tag_value(refer_xml, "displayname");
   reference.source_username = tag_value(refer_xml, "fromusr");
+  if (is_chat_room_username(reference.source_username) || reference.source_username.empty()) {
+    const auto member = tag_value(refer_xml, "chatusr");
+    if (!member.empty()) reference.source_username = member;
+  }
   reference.source_content = tag_value(refer_xml, "content");
   reference.source_create_time = tag_value(refer_xml, "createtime");
   reference.source_server_id = tag_value(refer_xml, "svrid");

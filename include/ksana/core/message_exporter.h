@@ -106,6 +106,13 @@ class chat_history {
 public:
   chat_history(const std::vector<std::filesystem::path>& paths, const message_export_options& options);
   [[nodiscard]] std::vector<chat_conversation_summary> conversations() const;
+  // Account-wide counts need neither message bodies nor a second scan of every table.
+  void visit_timeline(const std::string& conversation,
+    const std::function<bool(std::int64_t time_ms, int local_type)>& visitor) const;
+  [[nodiscard]] std::optional<chat_contact_profile> contact(const std::string& username) const;
+  void visit_contact_names(const std::function<bool(const std::string&)>& visitor) const;
+  [[nodiscard]] std::vector<chat_room_member> room_members(const std::string& conversation) const;
+  [[nodiscard]] const std::string& self_username() const;
   // Skip the newest 'offset' messages and return the preceding page oldest first.
   [[nodiscard]] std::vector<exported_chat_message> page(
     const std::string& conversation, std::size_t offset, std::size_t limit) const;

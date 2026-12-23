@@ -803,6 +803,14 @@ public:
     return enrichment;
   }
 
+  void visit_contact_names(const std::function<bool(const std::string&)>& visitor) const {
+    for (const auto& [username, profile] : contact_by_username_) {
+      if (is_chat_room_username(username) || username.starts_with("gh_") || username == "filehelper") continue;
+      if (!profile.nickname.empty() && !visitor(profile.nickname)) return;
+      if (!profile.remark.empty() && profile.remark != profile.nickname && !visitor(profile.remark)) return;
+    }
+  }
+
   void export_room_members(
     const chat_room_member_export_options& options, const chat_room_member_handler& handler) const {
     for (const auto& [room_username, room] : room_by_username_) {
@@ -1039,7 +1047,7 @@ std::int64_t history_time_ms(std::int64_t timestamp) {
   return timestamp <= 100000000000LL ? timestamp * 1000 : timestamp;
 }
 
-enum class message_projection { full, activity, activity_with_text };
+enum class message_projection { full, activity, activity_with_text, group_content };
 
 template<typename Handler>
 void load_messages_from_table(const sqlite_database& sqlite,
@@ -1071,7 +1079,8 @@ void load_messages_from_table(const sqlite_database& sqlite,
     type = "(" + type + " & 4294967295)";
   }
   if (!full) {
-    const auto kinds = projection == message_projection::activity_with_text ? "1,49" : "49";
+    const auto kinds = projection == message_projection::group_content ? "1,47,49"
+                       : projection == message_projection::activity_with_text ? "1,49" : "49";
     content = std::format("case when {} in ({}) then {} else '' end", type, kinds, content);
   }
   const auto sql = std::format(
@@ -1126,7 +1135,8 @@ void load_messages_from_table(const sqlite_database& sqlite,
     auto message = normalize_chat_message(row);
     message.create_time_ms = history_time_ms(row.create_time);
     message.direction_known = direction == "0" || direction == "1" ||
-      (!self_username.empty() && row.sender == self_username) ||
+      (!self_username.empty() && (row.sender == self_username ||
+        (message.is_group && !row.sender.empty() && !is_chat_room_username(row.sender)))) ||
       (!message.is_group && !row.sender.empty() && row.sender == row.conversation);
     handler(std::move(message), parse_or<std::int64_t>(parts.back(), 0));
   });
@@ -1222,6 +1232,7 @@ struct chat_history::index {
     std::size_t source_id;
     std::int64_t server_id;
     std::int64_t local_id;
+    int local_type;
   };
 
   std::string self;
@@ -1262,9 +1273,9 @@ struct chat_history::index {
         const auto fallback = resolve_table_conversation(db.conversations, table);
         const auto source_id = sources.size();
         sources.push_back({shard_id, table});
-        const auto sql = std::format("select rowid, {}, {}, {}, {}, {} from {};",
+        const auto sql = std::format("select rowid, {}, {}, {}, {}, {}, ({} & 4294967295) from {};",
           int_expr(columns.create_time), int_expr(columns.server_id), int_expr(columns.conversation_id),
-          text_expr(columns.conversation), int_expr(columns.local_id), quote_identifier(table));
+          text_expr(columns.conversation), int_expr(columns.local_id), int_expr(columns.type), quote_identifier(table));
         sqlite.for_each_row(sql, [&](const std::vector<std::string>& row) {
           auto name = resolve_name(db.names, parse_or<std::int64_t>(row[3], 0), row[4]);
           if (name.empty()) {
@@ -1282,7 +1293,7 @@ struct chat_history::index {
           }
           const auto time = history_time_ms(parse_or<std::int64_t>(row[1], 0));
           threads[name].push_back({time, parse_or<std::int64_t>(row[0], 0), source_id,
-            server_id, parse_or<std::int64_t>(row[5], 0)});
+            server_id, parse_or<std::int64_t>(row[5], 0), parse_or<int>(row[6], 0)});
         });
       }
     }
@@ -1349,6 +1360,39 @@ struct chat_history::index {
 chat_history::chat_history(const std::vector<std::filesystem::path>& paths,
   const message_export_options& options) : index_(std::make_shared<index>(paths, options)) {}
 
+void chat_history::visit_timeline(const std::string& conversation,
+  const std::function<bool(std::int64_t, int)>& visitor) const {
+  const auto it = index_->threads.find(conversation);
+  if (it == index_->threads.end()) return;
+  for (const auto& row : it->second) {
+    if (!visitor(row.time_ms, row.local_type)) break;
+  }
+}
+
+const std::string& chat_history::self_username() const { return index_->self; }
+
+std::optional<chat_contact_profile> chat_history::contact(const std::string& username) const {
+  if (!index_->contacts) return std::nullopt;
+  chat_message message{};
+  message.conversation = username;
+  return index_->contacts->enrich(message).conversation_contact;
+}
+
+void chat_history::visit_contact_names(const std::function<bool(const std::string&)>& visitor) const {
+  if (index_->contacts) index_->contacts->visit_contact_names(visitor);
+}
+
+std::vector<chat_room_member> chat_history::room_members(const std::string& conversation) const {
+  std::vector<chat_room_member> members;
+  if (index_->contacts) {
+    chat_room_member_export_options options;
+    options.room_username = conversation;
+    index_->contacts->export_room_members(options,
+      [&](chat_room_member member) { members.push_back(std::move(member)); });
+  }
+  return members;
+}
+
 std::vector<chat_conversation_summary> chat_history::conversations() const {
   std::vector<index::location> latest;
   for (const auto& [name, rows] : index_->threads) {
@@ -1389,8 +1433,9 @@ void chat_history::visit_activity(const std::string& conversation, bool include_
   if (it == index_->threads.end()) {
     return;
   }
-  const auto projection = include_text ? message_projection::activity_with_text
-                                       : message_projection::activity;
+  const auto projection = !include_text ? message_projection::activity
+                        : is_chat_room_username(conversation) ? message_projection::group_content
+                                                             : message_projection::activity_with_text;
   const auto& all = it->second;
   const auto before = [](const index::location& row, std::int64_t time) { return row.time_ms < time; };
   const auto first = std::lower_bound(all.begin(), all.end(), from_ms, before);

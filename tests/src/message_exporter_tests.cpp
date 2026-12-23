@@ -279,6 +279,15 @@ void run_activity_snapshot_tests() {
     db.exec("update Msg_0 set createTime = 1699999998, content = 'replacement' where local_id = 1;"
             "update Msg_0 set server_id = 999 where local_id = 5;");
   }
+  std::vector<int> types;
+  archive.visit_timeline("alice", [&](std::int64_t time, int type) {
+    require(time == (types.empty() ? start - 1000 : start), "timeline must use the original snapshot");
+    types.push_back(type);
+    return types.size() < 2;
+  });
+  require(types == std::vector<int>{1, 49}, "timeline must mask packed types and support early termination");
+  require(archive.self_username() == "me" && !archive.contact("alice") && archive.room_members("room@chatroom").empty(),
+    "optional roster data must not be fabricated");
   std::vector<std::size_t> visited;
   archive.visit_activity("alice", true, [&](auto position, const auto& message) {
     visited.push_back(position);
