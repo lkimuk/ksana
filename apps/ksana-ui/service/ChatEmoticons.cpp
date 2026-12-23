@@ -188,9 +188,9 @@ StickerImage ChatEmoticons::findImage(const QString& id) const
     return {};
 }
 
-ChatSticker ChatEmoticons::resolve(const QString& xml)
+QStringList stickerIds(const QString& xml, QString* caption)
 {
-    ChatSticker result;
+    QStringList ids;
     QXmlStreamReader reader(xml);
     while (!reader.atEnd()) {
         reader.readNext();
@@ -201,29 +201,30 @@ ChatSticker ChatEmoticons::resolve(const QString& xml)
             continue;
         }
         const auto attrs = reader.attributes();
-        result.caption = attrs.value("caption").toString().simplified().left(64);
+        if (caption) *caption = attrs.value("caption").toString().simplified().left(64);
         for (const auto* key : {"md5", "androidmd5", "iosmd5", "externmd5"}) {
             const auto id = attrs.value(QLatin1String(key)).toString().toLower();
-            if (!validId(id)) {
-                continue;
-            }
-            if (!indexed_) {
-                indexFiles();
-                loadCaptions();
-                indexed_ = true;
-            }
-            if (result.caption.isEmpty()) {
-                result.caption = captions_.value(id);
-            }
-            if (!images_.contains(id)) {
-                images_.insert(id, findImage(id));
-            }
-            result.image = images_.value(id);
-            if (!result.image.url.isEmpty()) {
-                break;
-            }
+            if (validId(id)) ids.append(id);
         }
         break;
+    }
+    return ids;
+}
+
+ChatSticker ChatEmoticons::resolve(const QString& xml)
+{
+    ChatSticker result;
+    const auto ids = stickerIds(xml, &result.caption);
+    for (const auto& id : ids) {
+        if (!indexed_) {
+            indexFiles();
+            loadCaptions();
+            indexed_ = true;
+        }
+        if (result.caption.isEmpty()) result.caption = captions_.value(id);
+        if (!images_.contains(id)) images_.insert(id, findImage(id));
+        result.image = images_.value(id);
+        if (!result.image.url.isEmpty()) break;
     }
     return result;
 }

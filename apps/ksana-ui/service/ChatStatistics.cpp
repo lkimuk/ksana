@@ -1,4 +1,5 @@
 #include "service/ChatStatistics.h"
+#include "service/ChatInsights.h"
 
 #include <QDateTime>
 #include <QMap>
@@ -84,17 +85,20 @@ QVariantList series(const QMap<QDate, Counts>& buckets, QDate first, QDate last,
 } // namespace
 
 ActivityLog readActivity(const core::chat_history& archive, const QString& conversation,
-    const std::atomic_bool& canceled)
+    const std::atomic_bool& canceled, GroupDirectory* group)
 {
     ActivityLog log;
+    if (group) group->load(archive, conversation);
     archive.visit_activity(conversation.toStdString(), false, [&](std::size_t position, const auto& message) {
         if (canceled.load()) return false;
         if (message.create_time_ms > 0 && message.kind != core::chat_message_kind::system) {
             log.append({message.create_time_ms, static_cast<int>(position), category(message),
-                message.direction_known ? std::optional(message.is_outgoing) : std::nullopt});
+                message.direction_known ? std::optional(message.is_outgoing) : std::nullopt,
+                group ? group->identify(archive, message) : -1});
         }
         return true;
     });
+    if (group && !canceled.load()) group->finish();
     return log;
 }
 
@@ -105,7 +109,7 @@ QPair<QDate, QDate> analysisRange(int range, QDate today)
     return {QDate(1970, 1, 1), today};
 }
 
-QVariantMap summarizeActivity(const ActivityLog& log, int range, QDate today)
+QVariantMap summarizeActivity(const ActivityLog& log, int range, QDate today, bool group, const std::atomic_bool* canceled)
 {
     const auto [start, end] = analysisRange(range, today);
     Counts messages, starts;
@@ -130,6 +134,7 @@ QVariantMap summarizeActivity(const ActivityLog& log, int range, QDate today)
             {"title", title}, {"position", entry->position}});
     };
     for (const auto& item : log) {
+        if (canceled && canceled->load()) return {};
         const auto stamp = QDateTime::fromMSecsSinceEpoch(item.timeMs);
         const auto date = stamp.date();
         if (!date.isValid() || date > today) continue;
@@ -168,7 +173,7 @@ QVariantMap summarizeActivity(const ActivityLog& log, int range, QDate today)
                 maxGapMs = gap;
                 reunion = &item;
             }
-        } else if (mine.has_value() && prev->outgoing.has_value() && mine != prev->outgoing) {
+        } else if (!group && mine.has_value() && prev->outgoing.has_value() && mine != prev->outgoing) {
             // Never infer a reply across an unidentified sender. Keep exact time through bucketing.
             const int ms = static_cast<int>(gap);
             replies.add(*mine, ms);
@@ -207,7 +212,7 @@ QVariantMap summarizeActivity(const ActivityLog& log, int range, QDate today)
     if (maxDay > 1) mark(peak, QStringLiteral("最热闹的一天 · %1 条消息").arg(maxDay));
     if (best > 1) mark(streakEnd, QStringLiteral("连续聊天 %1 天").arg(best));
     if (longest) mark(longest, QStringLiteral("最长一轮对话 · ") + duration(longestMs / 1000));
-    if (reunion && maxGapMs >= 86400000) mark(reunion, QStringLiteral("相隔 %1 天后再次联系").arg(maxGapMs / 86400000));
+    if (!group && reunion && maxGapMs >= 86400000) mark(reunion, QStringLiteral("相隔 %1 天后再次联系").arg(maxGapMs / 86400000));
     if (latestNight) mark(latestNight, "夜间最晚的消息（22:00 至次日 06:00）");
     if (prev != first) mark(prev, range ? "区间内最后一条消息" : "最近一条消息");
     std::stable_sort(events.begin(), events.end(), [](const QVariant& l, const QVariant& r) {

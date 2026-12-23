@@ -31,6 +31,8 @@ set(KSANA_UI_SOURCES
     controller/ChatAnalysis.h
     service/ChatStatistics.cpp
     service/ChatStatistics.h
+    service/ChatInsights.cpp
+    service/ChatInsights.h
     service/ChatKeywords.cpp
     service/ChatKeywords.h
     controller/DatabaseController.cpp

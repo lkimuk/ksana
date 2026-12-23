@@ -16,6 +16,8 @@ struct StickerImage {
     bool animated = false;
 };
 
+QStringList stickerIds(const QString& xml, QString* caption = nullptr);
+
 struct ChatSticker {
     QString caption;
     StickerImage image;
